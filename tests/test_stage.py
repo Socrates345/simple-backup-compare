@@ -5,6 +5,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime
 
 from simple_backup_compare.cli import main
+from simple_backup_compare.export import REVIEW_NAME
 from simple_backup_compare.review import default_selection
 from simple_backup_compare.scan import compare
 from simple_backup_compare.stage import (
@@ -162,12 +163,12 @@ class CliTest(FolderTest):
         code, out, _ = self.run_cli(answers=["n"])
         self.assertEqual(code, 0)
         self.assertIn("Cancelled", out)
-        self.assertFalse(os.path.exists(self.out))
+        self.assertEqual(os.listdir(self.out), [REVIEW_NAME])
 
     def test_no_input_means_no(self):
         code, out, _ = self.run_cli()
         self.assertIn("Cancelled", out)
-        self.assertFalse(os.path.exists(self.out))
+        self.assertEqual(os.listdir(self.out), [REVIEW_NAME])
 
     def test_yes_stages_and_leaves_both_sides_alone(self):
         before = self.snapshot(self.src), self.snapshot(self.bak)
@@ -195,7 +196,7 @@ class CliTest(FolderTest):
         code, out, _ = self.run_cli("--yes")
         self.assertEqual(code, 0)
         self.assertIn("Nothing to stage", out)
-        self.assertFalse(os.path.exists(self.out))
+        self.assertEqual(os.listdir(self.out), [REVIEW_NAME])
 
 
 if __name__ == "__main__":

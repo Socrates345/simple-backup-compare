@@ -17,7 +17,7 @@ A command-line tool for anyone who keeps a backup folder by hand. It compares yo
 flowchart LR
     A["Source folder"] --> C["Compare<br/>size + date, optional SHA-256"]
     B["Backup folder"] --> C
-    C --> D["Review in the terminal<br/>y / N / e = edit list"]
+    C --> D["Review<br/>terminal + REVIEW.csv in Excel<br/>y / N / e = edit list"]
     D --> E["Staging folder<br/>files\ + REPORT.txt"]
     E --> F["You paste files\ into the backup"]
 ```
@@ -25,9 +25,9 @@ flowchart LR
 ## What it does
 
 - **Compares** both folders recursively: `+ NEW`, `~ MOD` (other size, or the source copy is more than 2 s newer), `! CONFLICT` (the backup copy is newer), `- ONLY IN BACKUP`.
-- **Lets you review** a tree and a yes/no question. `e` opens the list in Notepad so you can drop items or add conflicts.
+- **Lets you review** before anything is copied. The terminal shows a tree, or one line per top-level folder when there are more than 50 lines. The full list goes to `REVIEW.csv` for Excel: one row per file, its folders split into one column per level, size, dates, reason. Then a yes/no question; `e` opens the list in Notepad so you can drop items or add conflicts.
 - **Stages** only what you approved, into `<backup>_staging_<date>\files`, with the same folder tree as the backup and the original file dates.
-- **Writes a report** (`REPORT.txt`) next to `files\`: what was staged, left out, in conflict, only in the backup, skipped.
+- **Writes a report** (`REPORT.txt`) next to `files\` and `REVIEW.csv`: what was staged, left out, in conflict, only in the backup, skipped.
 - **Leaves the backup alone:** items that are only in the backup are listed, never deleted. Conflicts are not staged unless you ask.
 
 ## Setup
@@ -43,7 +43,7 @@ python -m simple_backup_compare --help
 
 ```powershell
 python -m simple_backup_compare "<source folder>" "<backup folder>"              # compare, review, stage
-python -m simple_backup_compare "<source folder>" "<backup folder>" --dry-run    # compare and show only
+python -m simple_backup_compare "<source folder>" "<backup folder>" --dry-run    # compare and show only, no REVIEW.csv
 python -m simple_backup_compare "<source folder>" "<backup folder>" --hash       # also compare file content
 python -m simple_backup_compare "<source folder>" "<backup folder>" --exclude node_modules --exclude "*.tmp"
 python -m simple_backup_compare "<source folder>" "<backup folder>" --out "<staging folder>"
@@ -63,7 +63,7 @@ python -m unittest discover -s tests
 
 | | |
 | --- | --- |
-| [How it works](docs/how-it-works.md) | The comparison rules, the review list, the staging folder, safety checks, excludes, exit codes, limits |
+| [How it works](docs/how-it-works.md) | The comparison rules, review and `REVIEW.csv`, the staging folder, safety checks, excludes, exit codes, limits |
 
 ## Sources
 

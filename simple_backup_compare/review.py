@@ -141,6 +141,35 @@ def render_tree(items: Iterable[Item], color: bool = False) -> list[str]:
     return lines
 
 
+TOP_LEVEL_FILES = "(files at the top level)"
+
+
+def folder_summary(items: Iterable[Item], limit: int = 50) -> list[str]:
+    """One line per top-level folder: file count and size per status."""
+    groups: dict[str, dict[Status, list[int]]] = {}
+    for i in items:
+        parts = i.rel.split(os.sep)
+        name = TOP_LEVEL_FILES if len(parts) == 1 and not i.is_dir else parts[0] + os.sep
+        cells = groups.setdefault(name, {s: [0, 0] for s in LABELS})
+        if not i.is_dir or (i.status is Status.CONFLICT):
+            cells[i.status][0] += 1
+            cells[i.status][1] += 0 if i.is_dir else i.size
+    order = sorted((g for g in groups if g != TOP_LEVEL_FILES), key=str.casefold)
+    if TOP_LEVEL_FILES in groups:
+        order.append(TOP_LEVEL_FILES)
+
+    def cell(count: int, size: int) -> str:
+        return f"{count:,} ({human_size(size)})" if count else "-"
+
+    table = [["Folder", *(s.value for s in LABELS)]]
+    table += [[g, *(cell(*groups[g][s]) for s in LABELS)] for g in order[:limit]]
+    widths = [max(len(row[c]) for row in table) for c in range(len(table[0]))]
+    lines = ["  ".join(v.ljust(w) for v, w in zip(row, widths)).rstrip() for row in table]
+    if len(order) > limit:
+        lines.append(f"... and {len(order) - limit:,} more folders")
+    return lines
+
+
 def summary(result: ScanResult) -> str:
     def files(status: Status) -> list[Item]:
         return [i for i in result.items if i.status is status and not i.is_dir]

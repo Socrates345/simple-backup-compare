@@ -8,12 +8,22 @@ import sys
 from collections.abc import Callable
 
 from . import __version__
-from .review import default_selection, describe, edit_selection, render_tree, selectable, summary
-from .scan import DEFAULT_EXCLUDES, IS_WINDOWS, Item, compare, error_text
+from .export import REVIEW_NAME, write_review_csv
+from .review import (
+    default_selection,
+    describe,
+    edit_selection,
+    folder_summary,
+    render_tree,
+    selectable,
+    summary,
+)
+from .scan import DEFAULT_EXCLUDES, IS_WINDOWS, Item, compare, error_text, fs_path
 from .stage import FILES_DIR, UsageError, check_paths, default_out, stage, write_report
 
 EXIT_OK, EXIT_COPY_ERRORS, EXIT_USAGE, EXIT_INTERRUPTED = 0, 1, 2, 130
 _LIST_LIMIT = 20
+TREE_LIMIT = 50  # more lines than this: a per-folder summary instead of the tree
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -50,7 +60,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="also stage files whose backup copy is newer (the source version wins)",
     )
-    p.add_argument("--dry-run", action="store_true", help="compare and show, write nothing")
+    p.add_argument("--dry-run", action="store_true", help="compare and show, write nothing (no REVIEW.csv either)")
     p.add_argument("-y", "--yes", action="store_true", help="don't ask, stage everything selected")
     p.add_argument("--no-color", action="store_true", help="plain output")
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
@@ -141,6 +151,15 @@ def main(argv: list[str] | None = None, ask: Callable[[str], str] = input) -> in
         return EXIT_INTERRUPTED
 
 
+def _open_file(path: str) -> None:
+    """Open the review list in its default app (Excel for .csv). Windows only."""
+    if IS_WINDOWS:
+        try:
+            os.startfile(path)  # type: ignore[attr-defined]
+        except OSError as exc:
+            print(f"(Couldn't open it: {error_text(exc)})")
+
+
 def _run(args: argparse.Namespace, source: str, backup: str, out: str, ask: Callable[[str], str]) -> int:
     progress = _scan_progress()
     try:
@@ -158,18 +177,41 @@ def _run(args: argparse.Namespace, source: str, backup: str, out: str, ask: Call
         if progress:
             print(file=sys.stderr)
 
+    review_csv = None
+    if result.items and not args.dry_run:
+        try:
+            os.makedirs(fs_path(out), exist_ok=True)
+            review_csv = write_review_csv(os.path.join(out, REVIEW_NAME), result, args.include_conflicts)
+        except OSError as exc:
+            print(f"error: can't write the review list in {out}: {error_text(exc)}", file=sys.stderr)
+            return EXIT_USAGE
+
     print(f"Source: {source}\nBackup: {backup}\n")
     tree = render_tree(result.items, color=_use_color(args.no_color))
-    print("\n".join(tree) if tree else "No differences.")
+    if not tree:
+        print("No differences.")
+    elif len(tree) <= TREE_LIMIT:
+        print("\n".join(tree))
+    else:
+        print(f"Too many differences to list here ({len(tree):,} lines). Files and size per top-level folder:\n")
+        print("\n".join(folder_summary(result.items)))
     print("\n" + summary(result))
     _print_list("Skipped", result.skipped)
     _print_list("Scan errors", result.errors)
+    if review_csv:
+        print(f"\nFull list: {review_csv}")
+        if not args.yes and sys.stdin.isatty():
+            _open_file(review_csv)
+    leftover = f"The staging folder only holds {REVIEW_NAME}: delete {out} when you are done."
 
     if not selectable(result.items):
         print("\nNothing to stage: the backup already has everything from the source.")
+        if review_csv:
+            print(leftover)
         return EXIT_OK
     if args.dry_run:
-        print("\nDry run: nothing was written.")
+        print(f"\nDry run: nothing was written. Without --dry-run you also get the full list in {REVIEW_NAME}")
+        print("(and you can still answer N).")
         return EXIT_OK
 
     selected = default_selection(result.items, args.include_conflicts)
@@ -179,15 +221,16 @@ def _run(args: argparse.Namespace, source: str, backup: str, out: str, ask: Call
         except EOFError:
             chosen = None
         if chosen is None:
-            print("Cancelled. Nothing was written.")
+            print(f"Cancelled. Nothing was staged. {leftover}")
             return EXIT_OK
         selected = chosen
     if not selected:
-        print("Nothing selected. Nothing was written.")
+        print(f"Nothing selected. Nothing was staged. {leftover}")
         return EXIT_OK
 
     try:
-        check_paths(source, backup, out)  # again: time has passed since the first check
+        # Again: time has passed since the first check. The review list is ours.
+        check_paths(source, backup, out, allow=(REVIEW_NAME,))
     except UsageError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_USAGE

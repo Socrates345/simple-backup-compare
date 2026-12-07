@@ -53,6 +53,8 @@ class Item:
     backup_rel: str | None = None  # spelling in the backup, when the path is on both sides
     reason: str = ""
     type_clash: bool = False  # a file on one side, a folder on the other
+    src_mtime: float | None = None
+    dst_mtime: float | None = None
 
     @property
     def stage_rel(self) -> str:
@@ -222,7 +224,10 @@ def _classify(
     newer_dst = d.mtime - s.mtime > MTIME_TOLERANCE
 
     def item(status: Status, reason: str) -> Item:
-        return Item(status, s.rel, False, s.size, backup_rel=d.rel, reason=reason)
+        return Item(
+            status, s.rel, False, s.size, backup_rel=d.rel, reason=reason,
+            src_mtime=s.mtime, dst_mtime=d.mtime,
+        )
 
     if s.size != d.size:
         if newer_dst:
@@ -278,11 +283,14 @@ def compare(
             continue
         d = dst.entries.get(k)
         if d is None:
-            items.append(Item(Status.NEW, s.rel, s.is_dir, s.size))
+            items.append(Item(Status.NEW, s.rel, s.is_dir, s.size, src_mtime=s.mtime))
         elif k in clash:
             reason = "folder in source, file in backup" if s.is_dir else "file in source, folder in backup"
             items.append(
-                Item(Status.CONFLICT, s.rel, s.is_dir, s.size, backup_rel=d.rel, reason=reason, type_clash=True)
+                Item(
+                    Status.CONFLICT, s.rel, s.is_dir, s.size, backup_rel=d.rel, reason=reason,
+                    type_clash=True, src_mtime=s.mtime, dst_mtime=d.mtime,
+                )
             )
         elif not s.is_dir:
             found = _classify(s, d, source, backup, use_hash, result)
@@ -292,7 +300,7 @@ def compare(
                 items.append(found)
     for k, d in dst.entries.items():
         if k not in src.entries and not hidden(k):
-            items.append(Item(Status.ONLY_IN_BACKUP, d.rel, d.is_dir, d.size))
+            items.append(Item(Status.ONLY_IN_BACKUP, d.rel, d.is_dir, d.size, dst_mtime=d.mtime))
 
     items.sort(key=lambda i: sort_key(i.rel))
     result.items = items

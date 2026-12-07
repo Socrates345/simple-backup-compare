@@ -53,8 +53,11 @@ def default_out(backup: str, now: datetime | None = None) -> str:
     return candidate
 
 
-def check_paths(source: str, backup: str, out: str) -> None:
-    """Refuse any combination where staging could touch the source or the backup."""
+def check_paths(source: str, backup: str, out: str, allow: Iterable[str] = ()) -> None:
+    """Refuse any combination where staging could touch the source or the backup.
+
+    `allow`: file names the staging folder may already hold (the review list written earlier).
+    """
     for label, path in (("Source", source), ("Backup", backup)):
         if not os.path.isdir(path):
             raise UsageError(f"{label} folder not found: {path}")
@@ -67,7 +70,7 @@ def check_paths(source: str, backup: str, out: str) -> None:
         raise UsageError(f"The staging folder can't be inside the source or the backup: {out}")
     if _inside(rs, ro) or _inside(rb, ro):
         raise UsageError(f"The source or the backup is inside the staging folder: {out}")
-    if os.path.lexists(out) and (not os.path.isdir(out) or os.listdir(out)):
+    if os.path.lexists(out) and (not os.path.isdir(out) or set(os.listdir(out)) - set(allow)):
         raise UsageError(f"The staging folder already exists and is not empty: {out}")
 
 
