@@ -1,11 +1,9 @@
-import io
 import os
+import shutil
 import unittest
-from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime
 
-from simple_backup_compare.cli import main
-from simple_backup_compare.export import REVIEW_NAME
+from simple_backup_compare.clones import detect_clones
 from simple_backup_compare.review import default_selection
 from simple_backup_compare.scan import compare
 from simple_backup_compare.stage import (
@@ -103,6 +101,37 @@ class StageTest(FolderTest):
         self.assertIn("SHA-256", text)
         self.assertIn("STAGED (3)", text)
 
+    def test_report_lists_renames_and_copies(self):
+        self.write(self.bak, "old name.txt", "same content")
+        self.write(self.src, "new name.txt", "same content")
+        self.write(self.bak, "extra copy.txt", "longer")  # same as the source's mod.txt
+        self.write(self.bak, "deleted.txt", "gone")
+        result = compare(self.src, self.bak)
+        clones, _ = detect_clones(result, self.src, self.bak)
+        renamed = {c.source_rel for c in clones}
+        selection = [i for i in default_selection(result.items) if i.rel not in renamed]
+        outcome = stage(selection, self.src, self.out)
+        report = write_report(self.out, source=self.src, backup=self.bak, result=result,
+                              selection=selection, outcome=outcome, use_hash=False, clones=clones)
+        with open(report, encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertIn("RENAMED OR MOVED IN THE SOURCE", text)
+        self.assertIn("old name.txt  ->  new name.txt", text)
+        self.assertIn("new name.txt  (12 B, already in the backup as old name.txt)", text)
+        self.assertIn("extra copy.txt  (same as mod.txt)", text)
+        self.assertIn("NO COPY IN THE SOURCE", text)
+        self.assertIn("  deleted.txt", text)
+
+    def test_report_without_clone_check(self):
+        self.write(self.bak, "deleted.txt", "gone")
+        result = compare(self.src, self.bak)
+        selection = default_selection(result.items)
+        outcome = stage(selection, self.src, self.out)
+        report = write_report(self.out, source=self.src, backup=self.bak, result=result,
+                              selection=selection, outcome=outcome, use_hash=False)
+        with open(report, encoding="utf-8") as fh:
+            self.assertIn("renamed files not checked", fh.read())
+
     def test_merge_makes_backup_equal(self):
         """After copying files/ into the backup by hand, a new compare finds nothing to stage."""
         import shutil
@@ -113,6 +142,20 @@ class StageTest(FolderTest):
         again = compare(self.src, self.bak)
         self.assertEqual(again.items, [])
 
+    @unittest.skipIf(os.name == "nt", "symlinks need extra rights on Windows")
+    def test_link_swapped_in_after_the_scan_is_not_followed(self):
+        secret = self.write(self.root, "elsewhere/secret.txt", "private")
+        result = compare(self.src, self.bak)
+        os.remove(os.path.join(self.src, "mod.txt"))
+        os.symlink(secret, os.path.join(self.src, "mod.txt"))
+        shutil.rmtree(os.path.join(self.src, "a"))
+        os.symlink(os.path.dirname(secret), os.path.join(self.src, "a"))  # a folder swapped too
+        outcome = stage(default_selection(result.items), self.src, self.out)
+        self.assertEqual(sorted(rel for rel, _ in outcome.errors), [os.path.join("a", "new.txt"), "mod.txt"])
+        self.assertTrue(all("link" in msg for _, msg in outcome.errors))
+        self.assertFalse(os.path.exists(os.path.join(self.out, FILES_DIR, "mod.txt")))
+        self.assertFalse(os.path.exists(os.path.join(self.out, FILES_DIR, "a", "new.txt")))
+
     def test_missing_source_file_is_an_error_not_a_crash(self):
         result = compare(self.src, self.bak)
         os.remove(os.path.join(self.src, "mod.txt"))
@@ -120,83 +163,6 @@ class StageTest(FolderTest):
         self.assertEqual([rel for rel, _ in outcome.errors], ["mod.txt"])
         self.assertFalse(os.path.exists(os.path.join(self.out, FILES_DIR, "mod.txt")))
         self.assertEqual(len(outcome.staged), 2)
-
-
-class CliTest(FolderTest):
-    def setUp(self):
-        super().setUp()
-        self.write(self.src, "new.txt", "new")
-        self.write(self.src, "mod.txt", "longer", OLD + 100)
-        self.write(self.bak, "mod.txt", "old")
-        self.write(self.src, "conf.txt", "a", OLD)
-        self.write(self.bak, "conf.txt", "b", OLD + 100)
-        self.write(self.bak, "gone.txt")
-        self.out = os.path.join(self.root, "stage")
-
-    def run_cli(self, *args, answers=()):
-        replies = iter(answers)
-
-        def ask(prompt):
-            try:
-                return next(replies)
-            except StopIteration:
-                raise EOFError from None
-
-        stdout, stderr = io.StringIO(), io.StringIO()
-        with redirect_stdout(stdout), redirect_stderr(stderr):
-            code = main([self.src, self.bak, "--out", self.out, *args], ask=ask)
-        return code, stdout.getvalue(), stderr.getvalue()
-
-    def assert_untouched(self, before_src, before_bak):
-        self.assertEqual(self.snapshot(self.src), before_src)
-        self.assertEqual(self.snapshot(self.bak), before_bak)
-
-    def test_dry_run_writes_nothing(self):
-        before = self.snapshot(self.src), self.snapshot(self.bak)
-        code, out, _ = self.run_cli("--dry-run")
-        self.assertEqual(code, 0)
-        self.assertIn("Dry run", out)
-        self.assertFalse(os.path.exists(self.out))
-        self.assert_untouched(*before)
-
-    def test_answer_no(self):
-        code, out, _ = self.run_cli(answers=["n"])
-        self.assertEqual(code, 0)
-        self.assertIn("Cancelled", out)
-        self.assertEqual(os.listdir(self.out), [REVIEW_NAME])
-
-    def test_no_input_means_no(self):
-        code, out, _ = self.run_cli()
-        self.assertIn("Cancelled", out)
-        self.assertEqual(os.listdir(self.out), [REVIEW_NAME])
-
-    def test_yes_stages_and_leaves_both_sides_alone(self):
-        before = self.snapshot(self.src), self.snapshot(self.bak)
-        code, out, _ = self.run_cli(answers=["y"])
-        self.assertEqual(code, 0, out)
-        self.assertEqual(sorted(os.listdir(os.path.join(self.out, FILES_DIR))), ["mod.txt", "new.txt"])
-        self.assertTrue(os.path.isfile(os.path.join(self.out, REPORT_NAME)))
-        self.assert_untouched(*before)
-
-    def test_include_conflicts(self):
-        code, _, _ = self.run_cli("--yes", "--include-conflicts")
-        self.assertEqual(code, 0)
-        self.assertIn("conf.txt", os.listdir(os.path.join(self.out, FILES_DIR)))
-
-    def test_usage_error(self):
-        os.makedirs(self.out)
-        self.write(self.out, "x.txt")
-        code, _, err = self.run_cli("--yes")
-        self.assertEqual(code, 2)
-        self.assertIn("not empty", err)
-
-    def test_nothing_to_stage(self):
-        for name in ("new.txt", "mod.txt", "conf.txt"):
-            os.remove(os.path.join(self.src, name))
-        code, out, _ = self.run_cli("--yes")
-        self.assertEqual(code, 0)
-        self.assertIn("Nothing to stage", out)
-        self.assertEqual(os.listdir(self.out), [REVIEW_NAME])
 
 
 if __name__ == "__main__":

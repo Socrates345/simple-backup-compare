@@ -31,9 +31,23 @@ _CHUNK = 1 << 20
 
 class Status(Enum):
     NEW = "NEW"
-    MODIFIED = "MOD"
+    MODIFIED = "MODIFIED"
+    SMALL = "MODIFIED (small)"  # size differs only a little on a big file: usually metadata
     CONFLICT = "CONFLICT"
     ONLY_IN_BACKUP = "ONLY IN BACKUP"
+
+
+@dataclass(frozen=True)
+class SmallRule:
+    """A size difference of at most `ratio` of the file size, on files of `min_size` bytes
+    or more, is a small change. ratio 0 turns it off."""
+
+    ratio: float = 0.001  # 0.1 %
+    min_size: int = 1024 * 1024  # 1 MB
+
+    def applies(self, a: int, b: int) -> bool:
+        big = max(a, b)
+        return self.ratio > 0 and big >= self.min_size and abs(a - b) <= big * self.ratio
 
 
 @dataclass(frozen=True)
@@ -63,7 +77,7 @@ class Item:
 
     @property
     def stageable(self) -> bool:
-        if self.status in (Status.NEW, Status.MODIFIED):
+        if self.status in (Status.NEW, Status.MODIFIED, Status.SMALL):
             return True
         return self.status is Status.CONFLICT and not self.type_clash
 
@@ -75,6 +89,7 @@ class ScanResult:
     excluded: int = 0
     skipped: list[tuple[str, str]] = field(default_factory=list)  # (path, why)
     errors: list[tuple[str, str]] = field(default_factory=list)  # (path, message)
+    source_files: list[Entry] = field(default_factory=list)  # every compared source file
 
     def of(self, *statuses: Status) -> list[Item]:
         return [i for i in self.items if i.status in statuses]
@@ -153,6 +168,22 @@ def _is_link(entry: os.DirEntry, st: os.stat_result) -> bool:
     return mount_point is not None and getattr(st, "st_reparse_tag", 0) == mount_point
 
 
+def is_link(path: str) -> bool:
+    """A symlink, or on Windows a junction. Doesn't follow it."""
+    if os.path.islink(path):
+        return True
+    is_junction = getattr(os.path, "isjunction", None)  # Python 3.12+
+    if is_junction is not None:
+        return is_junction(path)
+    mount_point = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", None)
+    if mount_point is None:
+        return False
+    try:
+        return getattr(os.lstat(path), "st_reparse_tag", 0) == mount_point
+    except OSError:
+        return False
+
+
 def _walk(
     root: str,
     side: str,
@@ -218,7 +249,7 @@ def _same_content(src: str, dst: str, result: ScanResult) -> bool | None:
 
 
 def _classify(
-    s: Entry, d: Entry, source: str, backup: str, use_hash: bool, result: ScanResult
+    s: Entry, d: Entry, source: str, backup: str, use_hash: bool, small: SmallRule, result: ScanResult
 ) -> Item | None:
     newer_src = s.mtime - d.mtime > MTIME_TOLERANCE
     newer_dst = d.mtime - s.mtime > MTIME_TOLERANCE
@@ -232,7 +263,9 @@ def _classify(
     if s.size != d.size:
         if newer_dst:
             return item(Status.CONFLICT, "backup copy is newer, size differs")
-        return item(Status.MODIFIED, "size differs")
+        diff = abs(s.size - d.size)
+        reason = f"size differs by {diff:,} byte{'' if diff == 1 else 's'}"
+        return item(Status.SMALL if small.applies(s.size, d.size) else Status.MODIFIED, reason)
 
     same = None
     if use_hash:
@@ -259,6 +292,7 @@ def compare(
     *,
     excludes: Iterable[str] = DEFAULT_EXCLUDES,
     use_hash: bool = False,
+    small: SmallRule = SmallRule(),
     progress: Callable[[str, int], None] | None = None,
 ) -> ScanResult:
     """Compare two folders. Raises OSError if either root can't be listed."""
@@ -293,7 +327,7 @@ def compare(
                 )
             )
         elif not s.is_dir:
-            found = _classify(s, d, source, backup, use_hash, result)
+            found = _classify(s, d, source, backup, use_hash, small, result)
             if found is None:
                 result.unchanged += 1
             else:
@@ -304,4 +338,5 @@ def compare(
 
     items.sort(key=lambda i: sort_key(i.rel))
     result.items = items
+    result.source_files = [e for k, e in src.entries.items() if not e.is_dir and not hidden(k)]
     return result

@@ -1,0 +1,13 @@
+# Changelog
+
+## 1.0.0 (2026-12-07)
+
+First release.
+
+- **Browser page** served by Python's own `http.server` on `127.0.0.1`: pick the source and the backup (with the Windows folder dialog), compare, review, stage. Start it with `python -m simple_backup_compare`.
+- **Statuses:** `NEW`, `MODIFIED`, `MODIFIED (small)` (a size difference of at most 0.1 % on files of 1 MB or more, not ticked at first), `CONFLICT` (the backup copy is newer), `ONLY IN BACKUP`.
+- **To stage tab:** a tree with checkboxes, status filters, search and live totals.
+- **Only in backup tab:** renamed and moved files are found by content (SHA-256, same-size files only). A `NEW` file that is a renamed copy isn't ticked, and the report lists the renames to do by hand.
+- **Staging folder** with the backup's tree and the original file dates, plus `REPORT.txt`. Nothing is ever written to the source or the backup.
+- **Privacy and safety:** random session token, `Host`/`Origin` checks, strict Content-Security-Policy, nothing loaded from the internet, file names always shown as text. Links are never followed, also when one appears between the scan and the copy.
+- **No dependencies:** Python 3.10+ standard library only.

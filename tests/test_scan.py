@@ -1,7 +1,7 @@
 import os
 import unittest
 
-from simple_backup_compare.scan import DEFAULT_EXCLUDES, Status, compare
+from simple_backup_compare.scan import DEFAULT_EXCLUDES, SmallRule, Status, compare
 
 from helpers import OLD, FolderTest
 
@@ -36,6 +36,46 @@ class CompareTest(FolderTest):
         self.write(self.src, "a.txt", "longer")
         self.write(self.bak, "a.txt", "x")
         self.assertEqual(self.statuses(), {"a.txt": Status.MODIFIED})
+        self.assertEqual(compare(self.src, self.bak).items[0].reason, "size differs by 5 bytes")
+
+    def test_small_change(self):
+        mb = 1024 * 1024
+        self.write(self.src, "big.mp3", "x" * (8 * mb + 11), OLD + 60)
+        self.write(self.bak, "big.mp3", "x" * (8 * mb), OLD)
+        self.write(self.src, "big-edit.mp3", "x" * (8 * mb + 100_000))
+        self.write(self.bak, "big-edit.mp3", "x" * (8 * mb))
+        self.write(self.src, "doc.txt", "x" * 1001)  # small files are never "small changes"
+        self.write(self.bak, "doc.txt", "x" * 1000)
+        items = {i.rel: i for i in compare(self.src, self.bak).items}
+        self.assertEqual(items["big.mp3"].status, Status.SMALL)
+        self.assertEqual(items["big.mp3"].reason, "size differs by 11 bytes")
+        self.assertEqual(items["big-edit.mp3"].status, Status.MODIFIED)
+        self.assertEqual(items["doc.txt"].status, Status.MODIFIED)
+        self.assertTrue(items["big.mp3"].stageable)
+
+    def test_small_change_rule(self):
+        rule = SmallRule()
+        self.assertTrue(rule.applies(8_632_236, 8_632_247))
+        self.assertFalse(rule.applies(1000, 1001))
+        self.assertFalse(SmallRule(ratio=0).applies(8_632_236, 8_632_247))
+        self.assertTrue(SmallRule(ratio=0.01, min_size=0).applies(1000, 1010))
+        self.write(self.src, "a.bin", "x" * 1010)
+        self.write(self.bak, "a.bin", "x" * 1000)
+        self.assertEqual(self.statuses(small=SmallRule(ratio=0.01, min_size=0)), {"a.bin": Status.SMALL})
+        self.assertEqual(self.statuses(small=SmallRule(ratio=0)), {"a.bin": Status.MODIFIED})
+
+    def test_small_change_but_backup_newer_is_conflict(self):
+        mb = 1024 * 1024
+        self.write(self.src, "big.mp3", "x" * (2 * mb + 1), OLD)
+        self.write(self.bak, "big.mp3", "x" * (2 * mb), OLD + 60)
+        self.assertEqual(self.statuses(), {"big.mp3": Status.CONFLICT})
+
+    def test_source_files_listed(self):
+        self.both("same.txt")
+        self.write(self.src, "d/new.txt")
+        self.write(self.src, "Thumbs.db")
+        rels = sorted(e.rel for e in compare(self.src, self.bak).source_files)
+        self.assertEqual(rels, [p("d/new.txt"), "same.txt"])
 
     def test_newer_in_source_is_modified(self):
         self.write(self.src, "a.txt", "x", OLD + 60)

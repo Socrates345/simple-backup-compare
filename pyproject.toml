@@ -1,6 +1,6 @@
 [project]
 name = "simple-backup-compare"
-version = "0.1.0"
+version = "1.0.0"
 description = "Compare a folder with its backup and stage only what changed, for a manual copy."
 readme = "README.md"
 requires-python = ">=3.10"

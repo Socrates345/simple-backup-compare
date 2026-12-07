@@ -1,0 +1,858 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Simple Backup Compare</title>
+<style nonce="__NONCE__">
+:root {
+  --bg: #f6f7f9; --panel: #ffffff; --text: #1d2330; --muted: #667085; --line: #e3e6eb;
+  --accent: #2f6fde; --accent-text: #ffffff; --hover: #eef3fc; --danger: #b42318; --danger-bg: #fef3f2;
+  --new: #067647; --new-bg: #e7f6ec; --mod: #9a5b00; --mod-bg: #fff4dc; --small: #6b5a2e; --small-bg: #f4efe2;
+  --conflict: #b42318; --conflict-bg: #fdecea; --grey: #5d6575; --grey-bg: #eef0f3;
+  --renamed: #1d5fc4; --renamed-bg: #e6eefc; --dup: #7a3fb5; --dup-bg: #f2eafb;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #14171c; --panel: #1c2027; --text: #e6e9ef; --muted: #98a1b2; --line: #2d333d;
+    --accent: #5b8ff0; --hover: #232a35; --danger: #ff8a80; --danger-bg: #3a1f1f;
+    --new: #6fd59a; --new-bg: #173325; --mod: #f2bd5c; --mod-bg: #3a2c12; --small: #d8c79a; --small-bg: #302b1e;
+    --conflict: #ff8a80; --conflict-bg: #3d1d1d; --grey: #aab2c0; --grey-bg: #2a2f38;
+    --renamed: #8fb5ff; --renamed-bg: #1d2a42; --dup: #cfa8f5; --dup-bg: #2e2140;
+  }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body { font: 14px/1.45 "Segoe UI", system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); display: flex; flex-direction: column; }
+header.top { display: flex; align-items: center; gap: 12px; padding: 10px 20px; background: var(--panel); border-bottom: 1px solid var(--line); }
+header.top h1 { font-size: 16px; margin: 0; font-weight: 600; }
+header.top .spacer { flex: 1; }
+main { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+section, .panel { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+[hidden] { display: none !important; }
+button { font: inherit; border: 1px solid var(--line); background: var(--panel); color: var(--text); border-radius: 6px; padding: 5px 12px; cursor: pointer; }
+button:hover:not(:disabled) { background: var(--hover); }
+button:disabled { opacity: .5; cursor: default; }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); font-weight: 600; }
+button.primary:hover:not(:disabled) { filter: brightness(1.08); background: var(--accent); }
+input[type=text], textarea { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; width: 100%; }
+textarea { font-family: Consolas, ui-monospace, monospace; font-size: 13px; resize: vertical; }
+input[type=checkbox] { width: 15px; height: 15px; margin: 0; accent-color: var(--accent); cursor: pointer; flex: none; }
+.error { margin: 12px 20px 0; padding: 8px 12px; border-radius: 6px; background: var(--danger-bg); color: var(--danger); white-space: pre-wrap; }
+.muted { color: var(--muted); }
+.mono { font-family: Consolas, ui-monospace, monospace; font-size: 13px; word-break: break-all; }
+
+/* start */
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 22px 24px; margin: 24px auto; width: min(760px, calc(100% - 40px)); overflow: auto; }
+.card h2 { margin: 0 0 4px; font-size: 18px; }
+.field { margin-top: 16px; }
+.field > label { display: block; font-weight: 600; margin-bottom: 4px; }
+.pick { display: flex; gap: 8px; }
+.hint { font-size: 12.5px; color: var(--muted); margin-top: 4px; }
+.check { display: flex; gap: 8px; align-items: flex-start; margin-top: 16px; }
+.check input { margin-top: 3px; }
+.actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 22px; }
+
+/* busy */
+.busy { margin: auto; text-align: center; }
+.busy progress { width: 280px; margin-top: 10px; }
+
+/* review */
+.tabs { display: flex; gap: 4px; padding: 12px 20px 0; border-bottom: 1px solid var(--line); }
+.tab { border: 1px solid transparent; border-bottom: 0; border-radius: 8px 8px 0 0; background: none; padding: 7px 16px; color: var(--muted); font-weight: 600; margin-bottom: -1px; }
+.tab[aria-selected=true] { background: var(--panel); border-color: var(--line); color: var(--text); }
+.info { padding: 10px 20px 0; display: flex; gap: 8px 24px; flex-wrap: wrap; align-items: center; font-size: 13px; }
+.info details { cursor: pointer; }
+.info details ul { margin: 6px 0; padding-left: 18px; max-height: 160px; overflow: auto; cursor: auto; }
+.toolbar { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; padding: 10px 20px; }
+.chip { display: inline-flex; gap: 6px; align-items: center; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel); cursor: pointer; user-select: none; }
+.toolbar .search { width: 260px; }
+.toolbar .group { display: flex; gap: 6px; flex-wrap: wrap; }
+.table { flex: 1; min-height: 0; margin: 0 20px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; display: flex; flex-direction: column; overflow: hidden; }
+.row { display: grid; align-items: center; min-height: 30px; border-bottom: 1px solid var(--line); }
+.grid-stage { grid-template-columns: 34px minmax(240px, 1fr) 220px 84px 132px 132px minmax(140px, 280px); }
+.grid-only { grid-template-columns: minmax(240px, 1fr) 210px 84px 132px minmax(200px, 1fr); }
+.row > span { padding: 4px 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row.head { font-weight: 600; font-size: 12.5px; color: var(--muted); background: var(--bg); }
+.rows { overflow: auto; flex: 1; }
+.rows .row:hover { background: var(--hover); }
+.row.leaf.pickable { cursor: pointer; }
+.row.locked { color: var(--muted); }
+.c-check { text-align: center; }
+.c-name { display: flex; align-items: center; gap: 4px; }
+.c-size, .c-date { text-align: right; font-variant-numeric: tabular-nums; }
+.twisty { border: 0; background: none; padding: 0; width: 18px; height: 18px; line-height: 18px; color: var(--muted); flex: none; }
+.twisty:hover:not(:disabled) { background: none; color: var(--text); }
+.twisty-spacer { width: 18px; flex: none; }
+.folder-name { font-weight: 600; }
+.name { overflow: hidden; text-overflow: ellipsis; }
+.badge { display: inline-block; padding: 0 7px; border-radius: 4px; font-size: 12px; font-weight: 600; margin-right: 4px; white-space: nowrap; }
+.badge.new { color: var(--new); background: var(--new-bg); }
+.badge.mod { color: var(--mod); background: var(--mod-bg); }
+.badge.small { color: var(--small); background: var(--small-bg); }
+.badge.conflict { color: var(--conflict); background: var(--conflict-bg); }
+.badge.renamed { color: var(--renamed); background: var(--renamed-bg); }
+.badge.dup { color: var(--dup); background: var(--dup-bg); }
+.badge.gone, .badge.unchecked { color: var(--grey); background: var(--grey-bg); }
+.note { padding: 10px; text-align: center; color: var(--muted); }
+.bottom { display: flex; gap: 12px; align-items: center; padding: 12px 20px; background: var(--panel); border-top: 1px solid var(--line); margin-top: 12px; flex-wrap: wrap; }
+.bottom .total { font-weight: 600; }
+.bottom .out { display: flex; gap: 6px; align-items: center; flex: 1; min-width: 280px; }
+.bottom .out input { flex: 1; }
+
+/* done */
+.done ol { padding-left: 20px; }
+.done li { margin: 8px 0; }
+.done ul.problems { max-height: 200px; overflow: auto; }
+</style>
+</head>
+<body>
+<header class="top">
+  <h1>Simple Backup Compare</h1>
+  <span class="muted" id="where"></span>
+  <span class="spacer"></span>
+  <button id="quit" type="button" title="Stop the program">Quit</button>
+</header>
+<div class="error" id="error" role="alert" hidden></div>
+<main>
+
+<section id="start">
+  <div class="card">
+    <h2>Compare a folder with its backup</h2>
+    <div class="muted">Nothing is written to either folder. What you tick is copied into a separate staging folder, which you paste into the backup yourself.</div>
+    <div class="field">
+      <label for="source">Source: your working folder</label>
+      <div class="pick"><input type="text" id="source" spellcheck="false" autocomplete="off"><button type="button" id="browse-source">Browse…</button></div>
+    </div>
+    <div class="field">
+      <label for="backup">Backup: the existing backup folder</label>
+      <div class="pick"><input type="text" id="backup" spellcheck="false" autocomplete="off"><button type="button" id="browse-backup">Browse…</button></div>
+    </div>
+    <label class="check"><input type="checkbox" id="detect" checked><span>Look for renamed and moved files among the files that are only in the backup <span class="muted">(only files of identical size are read)</span></span></label>
+    <label class="check"><input type="checkbox" id="hash"><span>Also compare the content of files with the same size (SHA-256) <span class="muted">(exact, but reads every file: slow on big folders)</span></span></label>
+    <div class="field">
+      <label for="excludes">Skip these (one per line, e.g. <span class="mono">node_modules</span>, <span class="mono">*.tmp</span>, <span class="mono">Projects/build</span>)</label>
+      <textarea id="excludes" rows="3" spellcheck="false"></textarea>
+      <div class="hint" id="default-excludes"></div>
+    </div>
+    <div class="field">
+      <label for="out-start">Staging folder (optional)</label>
+      <input type="text" id="out-start" spellcheck="false" autocomplete="off" placeholder="Default: next to the backup, named <backup>_staging_<date>">
+    </div>
+    <div class="actions"><button type="button" class="primary" id="compare">Compare</button></div>
+  </div>
+</section>
+
+<section id="busy" hidden>
+  <div class="busy">
+    <div id="busy-title">Working…</div>
+    <div class="muted" id="busy-text"></div>
+    <progress></progress>
+  </div>
+</section>
+
+<section id="review" hidden>
+  <div class="tabs" role="tablist">
+    <button type="button" class="tab" role="tab" id="tab-stage" aria-selected="true"></button>
+    <button type="button" class="tab" role="tab" id="tab-only" aria-selected="false"></button>
+  </div>
+
+  <div class="panel" id="panel-stage" role="tabpanel">
+    <div class="info" id="info-stage"></div>
+    <div class="toolbar">
+      <span id="chips-stage" class="group"></span>
+      <input type="text" class="search" id="search-stage" placeholder="Search names and folders…" spellcheck="false" autocomplete="off">
+      <span class="group">
+        <button type="button" id="expand-stage">Expand all</button>
+        <button type="button" id="collapse-stage">Collapse all</button>
+      </span>
+      <span class="group">
+        <button type="button" id="tick-shown" title="Tick every file currently shown">Tick shown</button>
+        <button type="button" id="untick-shown" title="Untick every file currently shown">Untick shown</button>
+        <button type="button" id="reset" title="Back to what was ticked at first">Reset</button>
+      </span>
+    </div>
+    <div class="table">
+      <div class="row head grid-stage"><span></span><span>Name</span><span>Status</span><span class="c-size">Size</span><span class="c-date">Source date</span><span class="c-date">Backup date</span><span>Reason</span></div>
+      <div class="rows" id="rows-stage" role="tree"></div>
+    </div>
+  </div>
+
+  <div class="panel" id="panel-only" role="tabpanel" hidden>
+    <div class="info" id="info-only"></div>
+    <div class="toolbar">
+      <span id="chips-only" class="group"></span>
+      <input type="text" class="search" id="search-only" placeholder="Search names and folders…" spellcheck="false" autocomplete="off">
+      <span class="group">
+        <button type="button" id="expand-only">Expand all</button>
+        <button type="button" id="collapse-only">Collapse all</button>
+      </span>
+    </div>
+    <div class="table">
+      <div class="row head grid-only"><span>Name</span><span>Copy in the source</span><span class="c-size">Size</span><span class="c-date">Backup date</span><span>Found in the source</span></div>
+      <div class="rows" id="rows-only" role="tree"></div>
+    </div>
+  </div>
+
+  <div class="bottom">
+    <span class="total" id="total"></span>
+    <span class="out"><label for="out">Staging folder</label><input type="text" id="out" spellcheck="false" autocomplete="off"></span>
+    <button type="button" id="back">Back</button>
+    <button type="button" class="primary" id="stage">Stage</button>
+  </div>
+</section>
+
+<section id="done" hidden>
+  <div class="card done">
+    <h2 id="done-title"></h2>
+    <div id="done-problems"></div>
+    <p>Now copy it into the backup:</p>
+    <ol>
+      <li>Open the staging folder: <span class="mono" id="done-files"></span> <button type="button" id="open-folder">Open</button></li>
+      <li>Select everything (Ctrl+A) and copy it (Ctrl+C).</li>
+      <li>Open the backup, <span class="mono" id="done-backup"></span>, and paste (Ctrl+V).</li>
+      <li id="done-replace"></li>
+      <li id="done-renames"></li>
+      <li>Delete the staging folder when you are done.</li>
+    </ol>
+    <div class="actions">
+      <button type="button" id="open-report">Open report</button>
+      <button type="button" class="primary" id="again">Compare again</button>
+    </div>
+  </div>
+</section>
+
+</main>
+<script nonce="__NONCE__">
+"use strict";
+
+// ------------------------------------------------------------------ pure logic
+
+const STAGE_STATUSES = ["NEW", "MODIFIED", "MODIFIED (small)", "CONFLICT"];
+const ONLY_KINDS = ["RENAMED", "DUPLICATE", "NO MATCH", "NOT CHECKED"];
+const CLASS = {
+  "NEW": "new", "MODIFIED": "mod", "MODIFIED (small)": "small", "CONFLICT": "conflict",
+  "RENAMED": "renamed", "DUPLICATE": "dup", "NO MATCH": "gone", "NOT CHECKED": "unchecked",
+};
+const LABEL = {
+  "RENAMED": "Renamed / moved", "DUPLICATE": "Extra copy", "NO MATCH": "No copy in source", "NOT CHECKED": "Not checked",
+};
+const label = (s) => LABEL[s] || s;
+const MAX_ROWS = 3000;
+const EXPAND_ALL_UP_TO = 300;
+
+function humanSize(n) {
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  for (const unit of units) {
+    if (n < 1024 || unit === "TB") return unit === "B" ? `${Math.round(n)} B` : `${n.toFixed(1)} ${unit}`;
+    n /= 1024;
+  }
+}
+
+function fmtDate(t) {
+  if (t === null || t === undefined) return "";
+  const d = new Date(t * 1000);
+  const p = (x) => String(x).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+function num(n) {
+  return n.toLocaleString("en-US");
+}
+
+function plural(n, word) {
+  return `${num(n)} ${word}${n === 1 ? "" : "s"}`;
+}
+
+function newNode(name, parent, sep) {
+  const display = parent && parent.display ? parent.display + sep + name : name;
+  return { name, display, lower: display.toLowerCase(), parent, depth: parent ? parent.depth + 1 : -1,
+           children: new Map(), kids: [], item: null, v: null };
+}
+
+const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+
+function isFolder(node) {
+  return node.kids.length > 0 || (node.item !== null && node.item.dir);
+}
+
+/** Items (each with parts = path components) -> tree of nodes, folders first, natural sort. */
+function buildTree(items, sep) {
+  const root = newNode("", null, sep);
+  for (const it of items) {
+    let node = root;
+    for (const part of it.parts) {
+      let child = node.children.get(part);
+      if (!child) {
+        child = newNode(part, node, sep);
+        node.children.set(part, child);
+      }
+      node = child;
+    }
+    node.item = it;
+  }
+  (function order(node) {
+    node.kids = [...node.children.values()];
+    for (const kid of node.kids) order(kid);
+    node.kids.sort((a, b) => (isFolder(b) - isFolder(a)) || collator.compare(a.name, b.name));
+  })(root);
+  return root;
+}
+
+/** Sets node.v on every node: does it match the filter and search, and what is under it. */
+function computeView(root, filter, query, statusOf) {
+  const status = statusOf || ((it) => it.status);
+  const q = query.trim().toLowerCase();
+  (function visit(node) {
+    const v = { match: false, n: 0, size: 0, pick: [], counts: {} };
+    if (node.kids.length === 0) {
+      const it = node.item;
+      const s = it ? status(it) : null;
+      if (it && filter.has(s) && (!q || node.lower.includes(q))) {
+        v.match = true;
+        v.n = 1;
+        v.counts[s] = 1;
+        if (!it.dir) v.size = it.size;
+        if (it.pick) v.pick.push(it.id);
+      }
+    } else {
+      for (const kid of node.kids) {
+        visit(kid);
+        const k = kid.v;
+        if (!k.match) continue;
+        v.match = true;
+        v.n += k.n;
+        v.size += k.size;
+        for (const id of k.pick) v.pick.push(id);
+        for (const s in k.counts) v.counts[s] = (v.counts[s] || 0) + k.counts[s];
+      }
+    }
+    node.v = v;
+  })(root);
+}
+
+/** The nodes to show, in order: matching ones, inside expanded folders (all, when forced). */
+function flatten(root, expanded, force) {
+  const out = [];
+  (function walk(node) {
+    for (const kid of node.kids) {
+      if (!kid.v.match) continue;
+      out.push(kid);
+      if (kid.kids.length && (force || expanded.has(kid.display))) walk(kid);
+    }
+  })(root);
+  return out;
+}
+
+function allFolders(root) {
+  const out = [];
+  (function walk(node) {
+    for (const kid of node.kids) {
+      if (kid.kids.length) { out.push(kid.display); walk(kid); }
+    }
+  })(root);
+  return out;
+}
+
+function totals(ids, byId) {
+  let files = 0, bytes = 0, dirs = 0, conflicts = 0;
+  for (const id of ids) {
+    const it = byId.get(id);
+    if (it.dir) dirs++; else { files++; bytes += it.size; }
+    if (it.status === "CONFLICT") conflicts++;
+  }
+  return { files, bytes, dirs, conflicts };
+}
+
+function describe(t) {
+  let text = `${plural(t.files, "file")} (${humanSize(t.bytes)})`;
+  if (t.dirs) text += ` and ${plural(t.dirs, "empty folder")}`;
+  return text;
+}
+
+/** Marks each backup-only item with its clone result. A NEW file that is a renamed copy is
+ *  unticked by default and remembers its old path. Returns the ids that were unticked. */
+function applyClones(clones, byId, selected, sep) {
+  const unticked = [];
+  for (const c of clones) {
+    const b = byId.get(c.backup_id);
+    b.match = c;
+    if (c.kind === "RENAMED" && c.source_id !== null) {
+      const s = byId.get(c.source_id);
+      s.renamedFrom = b.parts.join(sep);
+      s.on = false;
+      if (selected.delete(c.source_id)) unticked.push(c.source_id);
+    }
+  }
+  return unticked;
+}
+
+// ------------------------------------------------------------------ page
+
+function init() {
+  const TOKEN = new URLSearchParams(location.search).get("t") || "";
+  const $ = (id) => document.getElementById(id);
+  const el = (tag, cls, text) => {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined) e.textContent = text;
+    return e;
+  };
+
+  const state = {
+    data: null, byId: new Map(), selected: new Set(), sep: "\\", windows: true,
+    clonesChecked: false, untickedByClones: 0, tab: "stage",
+  };
+
+  async function api(path, body) {
+    const res = await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Token": TOKEN },
+      body: JSON.stringify(body || {}),
+    });
+    let data = {};
+    try { data = await res.json(); } catch (e) { /* not JSON */ }
+    if (!res.ok) throw new Error(data.error || `Error ${res.status}`);
+    return data;
+  }
+
+  function showError(err) {
+    $("error").textContent = err ? String(err.message || err) : "";
+    $("error").hidden = !err;
+  }
+
+  function show(id) {
+    for (const s of ["start", "busy", "review", "done"]) $(s).hidden = s !== id;
+  }
+
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  async function waitForJob(title) {
+    show("busy");
+    $("busy-title").textContent = title;
+    $("busy-text").textContent = "";
+    for (;;) {
+      const job = await api("/api/job");
+      $("busy-text").textContent = job.progress || "";
+      if (!job.running) {
+        if (job.error) throw new Error(job.error);
+        return;
+      }
+      await sleep(250);
+    }
+  }
+
+  // ---------------------------------------------------------------- tree view
+
+  /** A tree with filter chips, search and expand/collapse. Two of them: one per tab. */
+  function createTree(cfg) {
+    const t = { root: null, filter: new Set(cfg.statuses), query: "", expanded: new Set() };
+
+    t.load = (items) => {
+      t.root = buildTree(items, state.sep);
+      t.filter = new Set(cfg.statuses);
+      t.query = "";
+      $(cfg.search).value = "";
+      computeView(t.root, t.filter, "", cfg.statusOf);
+      t.expanded = new Set(t.root.v.n <= EXPAND_ALL_UP_TO ? allFolders(t.root) : []);
+    };
+
+    t.count = () => {
+      computeView(t.root, new Set(cfg.statuses), "", cfg.statusOf);
+      return t.root.v;
+    };
+
+    t.renderChips = () => {
+      const counts = t.count().counts;
+      const box = $(cfg.chips);
+      box.replaceChildren();
+      for (const s of cfg.statuses) {
+        if (cfg.hideEmpty && !counts[s]) continue;
+        const chip = el("label", "chip");
+        const cb = el("input");
+        cb.type = "checkbox";
+        cb.checked = t.filter.has(s);
+        cb.addEventListener("change", () => {
+          if (cb.checked) t.filter.add(s); else t.filter.delete(s);
+          t.render();
+        });
+        chip.append(cb, el("span", `badge ${CLASS[s]}`, label(s)), el("span", "muted", num(counts[s] || 0)));
+        box.append(chip);
+      }
+    };
+
+    t.searching = () => t.query.trim() !== "";
+
+    t.toggleFolder = (node) => {
+      if (t.expanded.has(node.display)) t.expanded.delete(node.display); else t.expanded.add(node.display);
+      t.render();
+    };
+
+    t.render = () => {
+      computeView(t.root, t.filter, t.query, cfg.statusOf);
+      const nodes = flatten(t.root, t.expanded, t.searching());
+      const frag = document.createDocumentFragment();
+      for (const node of nodes.slice(0, MAX_ROWS)) frag.append(makeRow(t, cfg, node));
+      if (!nodes.length) frag.append(el("div", "note", cfg.empty));
+      if (nodes.length > MAX_ROWS) {
+        frag.append(el("div", "note", `Showing the first ${num(MAX_ROWS)} of ${num(nodes.length)} rows. Narrow it down with the filters or the search.`));
+      }
+      $(cfg.rows).replaceChildren(frag);
+      if (cfg.after) cfg.after();
+    };
+
+    let timer = null;
+    $(cfg.search).addEventListener("input", () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => { t.query = $(cfg.search).value; t.render(); }, 150);
+    });
+    $(cfg.expand).addEventListener("click", () => { t.expanded = new Set(allFolders(t.root)); t.render(); });
+    $(cfg.collapse).addEventListener("click", () => { t.expanded = new Set(); t.render(); });
+    return t;
+  }
+
+  function makeRow(t, cfg, node) {
+    const it = node.item;
+    const leaf = node.kids.length === 0;
+    const folder = isFolder(node);
+    const row = el("div", `row ${cfg.grid}` + (leaf ? " leaf" : ""));
+    row.setAttribute("role", "treeitem");
+
+    let toggle = null;
+    if (cfg.pickable) {
+      const cbCell = el("span", "c-check");
+      const ids = node.v.pick;
+      if (ids.length) {
+        let on = 0;
+        for (const id of ids) if (state.selected.has(id)) on++;
+        const cb = el("input");
+        cb.type = "checkbox";
+        cb.checked = on === ids.length;
+        cb.indeterminate = on > 0 && on < ids.length;
+        cb.setAttribute("aria-label", "Stage " + node.display);
+        toggle = () => setTicks(ids, on !== ids.length);
+        cb.addEventListener("change", toggle);
+        cbCell.append(cb);
+        if (leaf) row.classList.add("pickable");
+      } else if (leaf) {
+        row.classList.add("locked");
+      }
+      row.append(cbCell);
+    }
+
+    // name
+    const nameCell = el("span", "c-name");
+    nameCell.style.paddingLeft = `${8 + node.depth * 18}px`;
+    if (!leaf) {
+      const open = t.searching() || t.expanded.has(node.display);
+      const tw = el("button", "twisty", open ? "▾" : "▸");
+      tw.type = "button";
+      tw.setAttribute("aria-label", (open ? "Collapse " : "Expand ") + node.display);
+      tw.disabled = t.searching();
+      tw.addEventListener("click", (e) => { e.stopPropagation(); t.toggleFolder(node); });
+      nameCell.append(tw);
+      row.setAttribute("aria-expanded", String(open));
+    } else {
+      nameCell.append(el("span", "twisty-spacer"));
+    }
+    const name = el("span", "name" + (folder ? " folder-name" : ""), node.name + (folder ? state.sep : ""));
+    name.title = node.display;
+    nameCell.append(name);
+    row.append(nameCell);
+
+    // status: the item's own, or counts for a folder
+    const st = el("span", "c-status");
+    if (leaf && it) {
+      const s = cfg.statusOf(it);
+      st.append(el("span", `badge ${CLASS[s]}`, label(s)));
+      if (it.dir) st.append(el("span", "muted", "empty folder"));
+    } else {
+      for (const s of cfg.statuses) {
+        if (node.v.counts[s]) st.append(el("span", `badge ${CLASS[s]}`, `${label(s)} ${num(node.v.counts[s])}`));
+      }
+    }
+    st.title = st.textContent;
+    row.append(st);
+
+    for (const [text, cls] of cfg.cells(node, leaf, it)) {
+      const cell = el("span", cls, text);
+      cell.title = text;
+      row.append(cell);
+    }
+
+    if (leaf && toggle) {
+      row.addEventListener("click", (e) => { if (e.target.tagName !== "INPUT") toggle(); });
+    } else if (!leaf) {
+      row.addEventListener("click", (e) => {
+        if (e.target.tagName === "INPUT" || t.searching()) return;
+        t.toggleFolder(node);
+      });
+    }
+    return row;
+  }
+
+  const stageTree = createTree({
+    rows: "rows-stage", chips: "chips-stage", search: "search-stage", expand: "expand-stage", collapse: "collapse-stage",
+    grid: "grid-stage", statuses: STAGE_STATUSES, statusOf: (it) => it.status, pickable: true, hideEmpty: true,
+    empty: "Nothing to stage here: the backup already has everything from the source.",
+    cells: (node, leaf, it) => [
+      [leaf && it && it.dir ? "" : humanSize(node.v.size), "c-size"],
+      [leaf && it ? fmtDate(it.src) : "", "c-date"],
+      [leaf && it ? fmtDate(it.dst) : "", "c-date"],
+      [leaf && it ? (it.renamedFrom ? `already in the backup as ${it.renamedFrom}` : it.reason) : "", "c-reason"],
+    ],
+    after: () => renderTotal(),
+  });
+
+  const onlyTree = createTree({
+    rows: "rows-only", chips: "chips-only", search: "search-only", expand: "expand-only", collapse: "collapse-only",
+    grid: "grid-only", statuses: ONLY_KINDS, pickable: false, hideEmpty: true,
+    statusOf: (it) => (it.match ? it.match.kind : (state.clonesChecked && it.dir ? "NO MATCH" : "NOT CHECKED")),
+    empty: "No file is only in the backup.",
+    cells: (node, leaf, it) => {
+      let found = "";
+      if (leaf && it && it.match) {
+        const m = it.match;
+        found = m.kind === "RENAMED" ? `now ${m.source_path}` : m.kind === "DUPLICATE" ? `same as ${m.source_path}` : m.note;
+      }
+      return [
+        [leaf && it && it.dir ? "" : humanSize(node.v.size), "c-size"],
+        [leaf && it ? fmtDate(it.dst) : "", "c-date"],
+        [found, "c-found"],
+      ];
+    },
+  });
+
+  // ---------------------------------------------------------------- start
+
+  async function loadInit() {
+    const data = await api("/api/init");
+    state.windows = data.windows;
+    $("default-excludes").textContent = "Always skipped: " + data.default_excludes.join(", ");
+  }
+
+  async function browse(which) {
+    showError(null);
+    const input = $(which);
+    try {
+      const res = await api("/api/browse", { which, current: input.value });
+      if (res.path) input.value = res.path;
+    } catch (err) {
+      showError(err);
+      input.focus();
+    }
+  }
+
+  async function runCompare() {
+    showError(null);
+    const body = {
+      source: $("source").value,
+      backup: $("backup").value,
+      out: $("out-start").value,
+      hash: $("hash").checked,
+      detect: $("detect").checked,
+      excludes: $("excludes").value.split("\n").map((s) => s.trim()).filter(Boolean),
+    };
+    try {
+      await api("/api/compare", body);
+      await waitForJob("Comparing…");
+      loadReview(await api("/api/items"));
+    } catch (err) {
+      show("start");
+      showError(err);
+    }
+  }
+
+  // ---------------------------------------------------------------- review
+
+  function loadReview(data) {
+    state.data = data;
+    state.sep = data.sep;
+    state.byId = new Map(data.items.map((it) => [it.id, it]));
+    state.selected = new Set(data.items.filter((it) => it.on).map((it) => it.id));
+    state.clonesChecked = data.clones !== null;
+    state.untickedByClones = data.clones ? applyClones(data.clones, state.byId, state.selected, state.sep).length : 0;
+    stageTree.load(data.items.filter((it) => it.status !== "ONLY IN BACKUP"));
+    onlyTree.load(data.items.filter((it) => it.status === "ONLY IN BACKUP"));
+    $("out").value = data.out;
+    $("where").textContent = `${data.source}  →  ${data.backup}`;
+    renderAll();
+    switchTab("stage");
+    show("review");
+  }
+
+  function renderAll() {
+    renderInfo();
+    stageTree.renderChips();
+    onlyTree.renderChips();
+    $("tab-stage").textContent = `To stage (${num(stageTree.count().n)})`;
+    $("tab-only").textContent = `Only in backup (${num(onlyTree.count().n)})`;
+    // last: count() above changes the trees' view, render() sets it back to the filters
+    stageTree.render();
+    onlyTree.render();
+  }
+
+  function switchTab(tab) {
+    state.tab = tab;
+    for (const name of ["stage", "only"]) {
+      $(`tab-${name}`).setAttribute("aria-selected", String(name === tab));
+      $(`panel-${name}`).hidden = name !== tab;
+    }
+  }
+
+  function renderInfo() {
+    const d = state.data;
+    const info = $("info-stage");
+    info.replaceChildren();
+    info.append(el("span", "muted", `Unchanged: ${plural(d.unchanged, "file")}` +
+      (d.excluded ? ` · Skipped by pattern: ${num(d.excluded)}` : "") +
+      (d.hash ? " · Content compared (SHA-256)" : " · Compared by size and date")));
+    if (state.untickedByClones) {
+      info.append(el("span", "muted", `${plural(state.untickedByClones, "new file")} not ticked: already in the backup under an older name (see the Only in backup tab).`));
+    }
+    for (const [title, entries] of [["Skipped (links, special files)", d.skipped], ["Scan errors", d.errors]]) {
+      if (!entries.length) continue;
+      const det = el("details");
+      det.append(el("summary", null, `${title}: ${num(entries.length)}`));
+      const ul = el("ul");
+      for (const [path, why] of entries) ul.append(el("li", "mono", `${path}  (${why})`));
+      det.append(ul);
+      info.append(det);
+    }
+
+    const only = $("info-only");
+    only.replaceChildren();
+    only.append(el("span", "muted", "These are in the backup but not in the source. Nothing here is ever deleted or changed."));
+    if (!state.clonesChecked) {
+      const btn = el("button", "primary", "Detect renamed and moved files");
+      btn.type = "button";
+      btn.addEventListener("click", runDetect);
+      only.append(btn);
+    } else {
+      const counts = onlyTree.count().counts;
+      only.append(el("span", null,
+        `${plural(counts["RENAMED"] || 0, "renamed or moved file")} (rename them in the backup by hand, the report lists them) · ` +
+        `${num(counts["DUPLICATE"] || 0)} extra ${(counts["DUPLICATE"] || 0) === 1 ? "copy" : "copies"} · ` +
+        `${num(counts["NO MATCH"] || 0)} with no copy in the source`));
+    }
+  }
+
+  async function runDetect() {
+    showError(null);
+    try {
+      await api("/api/detect");
+      await waitForJob("Looking for renamed and moved files…");
+      const res = await api("/api/clones");
+      state.data.errors = res.errors;
+      state.clonesChecked = true;
+      state.untickedByClones = applyClones(res.clones, state.byId, state.selected, state.sep).length;
+      renderAll();
+    } catch (err) {
+      showError(err);
+    }
+    show("review");
+  }
+
+  function setTicks(ids, on) {
+    for (const id of ids) { if (on) state.selected.add(id); else state.selected.delete(id); }
+    stageTree.render();
+  }
+
+  function renderTotal() {
+    const t = totals(state.selected, state.byId);
+    $("total").textContent = "Ticked: " + describe(t) + (t.conflicts ? ` · incl. ${plural(t.conflicts, "conflict")}` : "");
+    $("stage").disabled = state.selected.size === 0;
+    $("stage").textContent = state.selected.size ? `Stage ${plural(t.files + t.dirs, "item")}…` : "Stage";
+  }
+
+  async function runStage() {
+    showError(null);
+    const t = totals(state.selected, state.byId);
+    const out = $("out").value.trim();
+    const question =
+      `Copy ${describe(t)} into the staging folder?\n\n${out || "(next to the backup)"}\n\n` +
+      (t.conflicts ? `${plural(t.conflicts, "conflict")} ticked: the source version will replace the newer backup copy when you paste.\n\n` : "") +
+      "Nothing is written to the source or the backup.";
+    if (!window.confirm(question)) return;
+    const ids = [...state.selected].sort((a, b) => a - b);
+    try {
+      await api("/api/stage", { ids, out });
+      await waitForJob("Copying into the staging folder…");
+      showDone(await api("/api/staged"));
+    } catch (err) {
+      show("review");
+      showError(err);
+    }
+  }
+
+  // ---------------------------------------------------------------- done
+
+  function showDone(s) {
+    $("done-title").textContent = `Staged ${s.text}.`;
+    $("done-files").textContent = s.files;
+    $("done-backup").textContent = s.backup;
+    $("done-replace").textContent = s.replaces
+      ? `Windows asks about ${plural(s.replaces, "file")} that already exist: choose "Replace the files in the destination".`
+      : "No file in the backup gets replaced: everything staged is new.";
+    $("done-renames").textContent = s.renames
+      ? `Rename or move ${plural(s.renames, "file")} in the backup by hand: the report lists each old and new path.`
+      : "";
+    $("done-renames").hidden = !s.renames;
+    const box = $("done-problems");
+    box.replaceChildren();
+    for (const [title, entries] of [["Couldn't copy, not staged", s.errors], ["Changed during staging (the current version was staged)", s.warnings]]) {
+      if (!entries.length) continue;
+      box.append(el("p", "error", `${title}: ${entries.length}`));
+      const ul = el("ul", "problems");
+      for (const [rel, msg] of entries) ul.append(el("li", "mono", `${rel}  (${msg})`));
+      box.append(ul);
+    }
+    $("open-folder").hidden = !state.windows;
+    $("open-report").hidden = !state.windows;
+    show("done");
+  }
+
+  async function open(what) {
+    showError(null);
+    try { await api("/api/open", { what }); } catch (err) { showError(err); }
+  }
+
+  // ---------------------------------------------------------------- wiring
+
+  $("browse-source").addEventListener("click", () => browse("source"));
+  $("browse-backup").addEventListener("click", () => browse("backup"));
+  $("compare").addEventListener("click", runCompare);
+  for (const id of ["source", "backup", "out-start"]) {
+    $(id).addEventListener("keydown", (e) => { if (e.key === "Enter") runCompare(); });
+  }
+  $("tab-stage").addEventListener("click", () => switchTab("stage"));
+  $("tab-only").addEventListener("click", () => switchTab("only"));
+  $("tick-shown").addEventListener("click", () => setTicks(stageTree.root.v.pick, true));
+  $("untick-shown").addEventListener("click", () => setTicks(stageTree.root.v.pick, false));
+  $("reset").addEventListener("click", () => {
+    state.selected = new Set(state.data.items.filter((it) => it.on).map((it) => it.id));
+    stageTree.render();
+  });
+  $("back").addEventListener("click", () => { showError(null); $("where").textContent = ""; show("start"); });
+  $("stage").addEventListener("click", runStage);
+  $("open-folder").addEventListener("click", () => open("folder"));
+  $("open-report").addEventListener("click", () => open("report"));
+  $("again").addEventListener("click", () => { showError(null); $("where").textContent = ""; show("start"); });
+  $("quit").addEventListener("click", async () => {
+    if (!window.confirm("Stop Simple Backup Compare?")) return;
+    try { await api("/api/quit"); } catch (err) { /* already stopped */ }
+    document.body.replaceChildren(el("div", "card", "Stopped. You can close this tab."));
+  });
+
+  loadInit().catch(showError);
+}
+
+if (typeof document !== "undefined") {
+  init();
+} else {
+  globalThis.SBC = { humanSize, fmtDate, buildTree, computeView, flatten, allFolders, totals, describe, isFolder, applyClones };
+}
+</script>
+</body>
+</html>

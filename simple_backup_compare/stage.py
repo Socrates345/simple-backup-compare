@@ -8,10 +8,22 @@ from __future__ import annotations
 import os
 import shutil
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 
-from .scan import MTIME_TOLERANCE, Item, ScanResult, Status, error_text, file_hash, fs_path, key
+from .clones import Clone, Kind
+from .scan import (
+    MTIME_TOLERANCE,
+    Item,
+    ScanResult,
+    Status,
+    ancestors,
+    error_text,
+    file_hash,
+    fs_path,
+    is_link,
+    key,
+)
 from .review import collapse, describe, human_size, plural, selectable
 
 FILES_DIR = "files"
@@ -53,11 +65,8 @@ def default_out(backup: str, now: datetime | None = None) -> str:
     return candidate
 
 
-def check_paths(source: str, backup: str, out: str, allow: Iterable[str] = ()) -> None:
-    """Refuse any combination where staging could touch the source or the backup.
-
-    `allow`: file names the staging folder may already hold (the review list written earlier).
-    """
+def check_paths(source: str, backup: str, out: str) -> None:
+    """Refuse any combination where staging could touch the source or the backup."""
     for label, path in (("Source", source), ("Backup", backup)):
         if not os.path.isdir(path):
             raise UsageError(f"{label} folder not found: {path}")
@@ -70,7 +79,7 @@ def check_paths(source: str, backup: str, out: str, allow: Iterable[str] = ()) -
         raise UsageError(f"The staging folder can't be inside the source or the backup: {out}")
     if _inside(rs, ro) or _inside(rb, ro):
         raise UsageError(f"The source or the backup is inside the staging folder: {out}")
-    if os.path.lexists(out) and (not os.path.isdir(out) or set(os.listdir(out)) - set(allow)):
+    if os.path.lexists(out) and (not os.path.isdir(out) or os.listdir(out)):
         raise UsageError(f"The staging folder already exists and is not empty: {out}")
 
 
@@ -101,12 +110,14 @@ def stage(
     outcome = StageOutcome()
     files_root = os.path.join(out, FILES_DIR)
     os.makedirs(fs_path(files_root), exist_ok=True)
+    links: dict[str, bool] = {}  # source paths already checked
     for n, item in enumerate(selection, 1):
         dst = fs_path(os.path.join(files_root, item.stage_rel))
         try:
             if item.is_dir:
                 os.makedirs(dst, exist_ok=True)
             else:
+                _refuse_links(source, item.rel, links)
                 _copy(item, fs_path(os.path.join(source, item.rel)), dst, use_hash, outcome)
             outcome.staged.append(item)
         except OSError as exc:
@@ -119,6 +130,18 @@ def stage(
         if progress:
             progress(n, len(selection))
     return outcome
+
+
+def _refuse_links(source: str, rel: str, checked: dict[str, bool]) -> None:
+    """The scan doesn't follow links. If the file or one of its folders became a link or
+    junction since then, copying would follow it to whatever it points at: refuse."""
+    parts = rel.split(os.sep)
+    for depth in range(1, len(parts) + 1):
+        path = os.path.join(source, *parts[:depth])
+        if path not in checked:
+            checked[path] = is_link(fs_path(path))
+        if checked[path]:
+            raise OSError(f"became a link or junction since the scan, not copied: {os.path.join(*parts[:depth])}")
 
 
 def _copy(item: Item, src: str, dst: str, use_hash: bool, outcome: StageOutcome) -> None:
@@ -142,19 +165,52 @@ def _section(title: str, lines: list[str]) -> list[str]:
     return ["", f"{title} ({len(lines):,})", *(f"  {line}" for line in lines or ["(none)"])]
 
 
+_TAGS = {s: s.value for s in (Status.NEW, Status.MODIFIED, Status.SMALL, Status.CONFLICT)}
+_TAG_WIDTH = max(len(t) for t in _TAGS.values()) + 2
+
+
 def _item_lines(items: Iterable[Item]) -> list[str]:
     lines = []
     for row in collapse(items):
         i = row.item
-        tag = {Status.NEW: "NEW", Status.MODIFIED: "MOD", Status.CONFLICT: "CONFLICT"}.get(i.status, "")
+        tag = _TAGS.get(i.status, "")
         name = i.rel + (os.sep if i.is_dir else "")
         if i.is_dir and i.status in (Status.NEW, Status.ONLY_IN_BACKUP):
             detail = f"{plural(row.files, 'file')}, {human_size(row.size)}" if row.files else "empty folder"
         else:
             detail = ", ".join(p for p in (None if i.is_dir else human_size(i.size), i.reason) if p)
-        prefix = f"{tag:<9}" if tag else ""
+        prefix = f"{tag:<{_TAG_WIDTH}}" if tag else ""
         lines.append(prefix + name + (f"  ({detail})" if detail else ""))
     return lines
+
+
+def _only_in_backup(result: ScanResult, clones: list[Clone] | None) -> list[str]:
+    only = result.of(Status.ONLY_IN_BACKUP)
+    if clones is None:
+        return _section(
+            "ONLY IN BACKUP, NOT TOUCHED (renamed files not checked)",
+            _item_lines(only),
+        )
+    renamed = [c for c in clones if c.kind is Kind.RENAMED]
+    copies = [c for c in clones if c.kind is Kind.DUPLICATE]
+    gone = [c for c in clones if c.kind is Kind.NO_MATCH]
+    has_files = {a for i in only if not i.is_dir for a in ancestors(key(i.rel))}
+    empty_dirs = [i for i in only if i.is_dir and key(i.rel) not in has_files]
+    return [
+        *_section(
+            "RENAMED OR MOVED IN THE SOURCE (rename or move these in the backup by hand)",
+            [f"{c.backup_rel}  ->  {c.source_rel}" for c in renamed],
+        ),
+        *_section(
+            "EXTRA COPIES IN THE BACKUP (the same content is still in the source)",
+            [f"{c.backup_rel}  (same as {c.source_rel})" for c in copies],
+        ),
+        *_section(
+            "ONLY IN BACKUP, NO COPY IN THE SOURCE (deleted in the source?), NOT TOUCHED",
+            [c.backup_rel + (f"  ({c.note})" if c.note else "") for c in gone]
+            + [f"{i.rel}{os.sep}  (empty folder)" for i in empty_dirs],
+        ),
+    ]
 
 
 def write_report(
@@ -166,11 +222,17 @@ def write_report(
     selection: list[Item],
     outcome: StageOutcome,
     use_hash: bool,
+    clones: list[Clone] | None = None,
 ) -> str:
     path = os.path.join(out, REPORT_NAME)
     chosen = {key(i.rel) for i in outcome.staged}
     picked = {key(i.rel) for i in selection}
-    left_out = [i for i in selectable(result.items) if i.status is not Status.CONFLICT and key(i.rel) not in picked]
+    renamed_from = {key(c.source_rel): c.backup_rel for c in clones or [] if c.kind is Kind.RENAMED and c.source_rel}
+    left_out = [
+        replace(i, reason=f"already in the backup as {renamed_from[key(i.rel)]}") if key(i.rel) in renamed_from else i
+        for i in selectable(result.items)
+        if i.status is not Status.CONFLICT and key(i.rel) not in picked
+    ]
     conflicts = [i for i in result.of(Status.CONFLICT) if key(i.rel) not in picked]
     check = "size + date (2 s tolerance)" + (" + SHA-256 content" if use_hash else "")
     files_dir = os.path.join(out, FILES_DIR)
@@ -189,7 +251,7 @@ def write_report(
         "  2. Select everything (Ctrl+A) and copy it (Ctrl+C).",
         f"  3. Open {backup} and paste (Ctrl+V).",
         '  4. Windows asks about files that already exist: choose "Replace the files in the',
-        "     destination\". Those are the MOD (and any CONFLICT) files listed below.",
+        "     destination\". Those are the MODIFIED and CONFLICT files listed below.",
         "  5. Delete this staging folder when you are done. Nothing was changed in the backup.",
     ]
     lines += _section("STAGED", _item_lines(i for i in result.items if key(i.rel) in chosen))
@@ -199,10 +261,7 @@ def write_report(
         lines += _section("CHANGED DURING STAGING", [f"{rel}  ({msg})" for rel, msg in outcome.warnings])
     lines += _section("LEFT OUT AT REVIEW", _item_lines(left_out))
     lines += _section("CONFLICTS, NOT STAGED (check these by hand)", _item_lines(conflicts))
-    lines += _section(
-        "ONLY IN BACKUP, NOT TOUCHED (deleted or renamed in the source?)",
-        _item_lines(result.of(Status.ONLY_IN_BACKUP)),
-    )
+    lines += _only_in_backup(result, clones)
     lines += _section("SKIPPED", [f"{p}  ({why})" for p, why in result.skipped])
     lines += _section("SCAN ERRORS", [f"{p}  ({msg})" for p, msg in result.errors])
     lines += ["", f"Unchanged files: {result.unchanged:,}   Excluded by pattern: {result.excluded:,}"]
