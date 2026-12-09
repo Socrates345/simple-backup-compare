@@ -27,7 +27,7 @@ flowchart LR
 - **Compares** both folders recursively: `NEW`, `MODIFIED` (other size, or the source copy is more than 2 s newer), `MODIFIED (small)` (a size difference of at most 0.1 % on files of 1 MB or more, usually a tag edit), `CONFLICT` (the backup copy is newer), `ONLY IN BACKUP`.
 - **Lets you review** in a tree with checkboxes, status filters, search and live totals. `NEW` and `MODIFIED` are ticked at first; small changes and conflicts wait for you.
 - **Finds renamed and moved files:** the "Only in backup" tab compares those files by content (SHA-256, same-size files only) with the source. A `NEW` file that is just a renamed copy isn't ticked, and the report lists the renames to do by hand.
-- **Stages** only what you ticked, into `<backup>_staging_<date>\files`, with the same folder tree as the backup and the original file dates.
+- **Stages** only what you ticked, into `<source>_staging_<date>\files` (next to the source, so the slow backup drive is written only once; checked for free space first), with the same folder tree as the backup and the original file dates.
 - **Writes a report** (`REPORT.txt`) next to `files\`: what was staged, left out, in conflict, renamed, only in the backup, skipped.
 - **Leaves the backup alone:** nothing in the backup is ever deleted, moved or changed by the tool.
 - **Stays private:** the page is served by Python itself on `127.0.0.1` with a random token, and loads nothing from the internet.

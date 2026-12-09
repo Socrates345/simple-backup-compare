@@ -5,12 +5,13 @@ from datetime import datetime
 
 from simple_backup_compare.clones import detect_clones
 from simple_backup_compare.review import default_selection
-from simple_backup_compare.scan import compare
+from simple_backup_compare.scan import Item, Status, compare
 from simple_backup_compare.stage import (
     FILES_DIR,
     REPORT_NAME,
     UsageError,
     check_paths,
+    check_space,
     default_out,
     stage,
     write_report,
@@ -60,15 +61,21 @@ class PathsTest(FolderTest):
 
     def test_default_out(self):
         now = datetime(2026, 12, 7, 9, 5)
-        first = default_out(self.bak, now)
-        self.assertEqual(first, os.path.join(self.root, "bak_staging_2026-12-07_0905"))
+        first = default_out(self.src, now)
+        self.assertEqual(first, os.path.join(self.root, "src_staging_2026-12-07_0905"))
         os.makedirs(first)
-        self.assertEqual(default_out(self.bak, now), first + "_2")
+        self.assertEqual(default_out(self.src, now), first + "_2")
 
     def test_default_out_refuses_root(self):
         root = os.path.abspath(os.sep)
-        with self.assertRaisesRegex(UsageError, "--out"):
+        with self.assertRaisesRegex(UsageError, "drive or share root"):
             default_out(root)
+
+    def test_check_space(self):
+        huge = Item(Status.NEW, "big.bin", False, size=1 << 60)
+        with self.assertRaisesRegex(UsageError, "Not enough free space"):
+            check_space([huge], self.out("not/yet/there"))
+        check_space([Item(Status.NEW, "small.txt", False, size=10)], self.out())
 
 
 class StageTest(FolderTest):

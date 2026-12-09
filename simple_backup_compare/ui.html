@@ -138,7 +138,7 @@ input[type=checkbox] { width: 15px; height: 15px; margin: 0; accent-color: var(-
     </div>
     <div class="field">
       <label for="out-start">Staging folder (optional)</label>
-      <input type="text" id="out-start" spellcheck="false" autocomplete="off" placeholder="Default: next to the backup, named <backup>_staging_<date>">
+      <input type="text" id="out-start" spellcheck="false" autocomplete="off" placeholder="Default: next to the source, named <source>_staging_<date>">
     </div>
     <div class="actions"><button type="button" class="primary" id="compare">Compare</button></div>
   </div>
@@ -771,7 +771,7 @@ function init() {
     const t = totals(state.selected, state.byId);
     const out = $("out").value.trim();
     const question =
-      `Copy ${describe(t)} into the staging folder?\n\n${out || "(next to the backup)"}\n\n` +
+      `Copy ${describe(t)} into the staging folder?\n\n${out || "(next to the source)"}\n\n` +
       (t.conflicts ? `${plural(t.conflicts, "conflict")} ticked: the source version will replace the newer backup copy when you paste.\n\n` : "") +
       "Nothing is written to the source or the backup.";
     if (!window.confirm(question)) return;

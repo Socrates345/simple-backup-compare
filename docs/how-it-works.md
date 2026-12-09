@@ -65,16 +65,17 @@ With **Look for renamed and moved files** (or the **Detect renamed and moved fil
 
 ## The staging folder
 
-By default it is `<backup>_staging_<YYYY-MM-DD_HHMM>`, next to the backup (then `_2`, `_3`… if that name is taken).
+By default it is `<source>_staging_<YYYY-MM-DD_HHMM>`, next to the source (then `_2`, `_3`… if that name is taken). The source is usually on the fast internal disk, while the backup is often an external or network drive: staging there would write every file to the slow drive twice.
 
 ```text
-Backup_staging_2026-12-07_0913\
+Source_staging_2026-12-07_0913\
 ├── files\        same tree as the backup: copy its content into the backup
 └── REPORT.txt    what was staged, left out, in conflict, renamed, only in the backup, skipped
 ```
 
 - **Same names as the backup:** a `MODIFIED` file is staged under the backup's spelling of its path, so the merge replaces that exact file.
 - **Dates kept:** files are copied with `shutil.copy2`, which keeps the modified date, so after the merge a new compare finds them equal.
+- **Free space:** before copying, the total size of what is ticked is checked against the free space on the staging folder's drive. If it doesn't fit, nothing is copied. If the drive fills up anyway, copying stops and the files not copied are listed under copy errors.
 - **Checked copies:** each copy's size is checked. With "Also compare the content" its SHA-256 is checked too. A file that fails is removed from `files\` and listed under copy errors.
 - **Files that change during staging:** a file whose size or date changed since the scan is staged as it is now, and listed under "changed during staging".
 
@@ -87,7 +88,7 @@ To merge, open `files\`, select everything (Ctrl+A), copy it, paste it into the 
 - The page loads nothing from the internet. A Content-Security-Policy allows only its own script and style, and connections only back to itself. File names are always inserted as text, never as HTML.
 - **Browse…** runs the folder dialog with Python's `tkinter`, which the python.org Windows installer includes by default. Without it, type or paste the path.
 - **The token in the address** ends up in your browser history. It is only valid while that run of the tool is open: each start creates a new one.
-- **Where the staging folder goes:** by default it sits next to the backup. If the backup is on a cloud-synced folder (OneDrive…) or a shared drive, the staged copies and `REPORT.txt` go there too. The report lists full paths, including the source path, which usually contains your Windows user name. Pick another staging folder if that matters.
+- **Where the staging folder goes:** by default it sits next to the source. If the source is in a cloud-synced folder (OneDrive…) or on a shared drive, the staged copies and `REPORT.txt` go there too. The report lists full paths, including the source path, which usually contains your Windows user name. Pick another staging folder if that matters.
 - **Links swapped in after the scan:** just before copying, each file and every folder above it in the source is checked again. If one has become a link or junction since the scan, that file is not copied (it would copy whatever the link points at) and is listed under copy errors.
 
 Nothing is ever written to the source or the backup. Comparing or staging is refused when:
@@ -96,7 +97,8 @@ Nothing is ever written to the source or the backup. Comparing or staging is ref
 - they are the same folder, or one is inside the other
 - the staging folder is inside the source or the backup, or contains one of them
 - the staging folder already exists and isn't empty
-- the backup is a drive or share root (`E:\`) and no staging folder is given
+- the source is a drive or share root (`E:\`) and no staging folder is given
+- the staging folder's drive doesn't have room for what is ticked (staging only)
 
 These checks run again just before staging.
 

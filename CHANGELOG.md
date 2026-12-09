@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Default staging folder** is now created next to the source (`<source>_staging_<date>`) instead of next to the backup. The backup is often an external or network drive, so staging there meant writing every file to it twice.
+- **Free space check** before staging: refused if the ticked files don't fit on the staging folder's drive. If the drive fills up anyway, copying stops and the rest is listed under copy errors.
+
 ## 1.0.0 (2026-12-07)
 
 First release.

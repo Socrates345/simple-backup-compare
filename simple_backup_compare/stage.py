@@ -5,6 +5,7 @@ The only place that writes anything, and it only ever writes inside the staging 
 
 from __future__ import annotations
 
+import errno
 import os
 import shutil
 from collections.abc import Callable, Iterable
@@ -49,13 +50,17 @@ def _inside(child: str, parent: str) -> bool:
         return False
 
 
-def default_out(backup: str, now: datetime | None = None) -> str:
-    """<backup>_staging_<YYYY-MM-DD_HHMM> next to the backup, with _2, _3... if taken."""
-    parent, name = os.path.split(os.path.abspath(backup))
+def default_out(source: str, now: datetime | None = None) -> str:
+    """<source>_staging_<YYYY-MM-DD_HHMM> next to the source, with _2, _3... if taken.
+
+    Next to the source, not the backup: the backup is often an external or network drive,
+    and copying the staged files there first would double the slow writes.
+    """
+    parent, name = os.path.split(os.path.abspath(source))
     if not name:
         raise UsageError(
-            f"The backup is a drive or share root ({backup}), so there is no folder next to it "
-            "for the staging folder. Pass --out <folder> (outside the backup)."
+            f"The source is a drive or share root ({source}), so there is no folder next to it "
+            "for the staging folder. Pick a staging folder (outside the source and the backup)."
         )
     stamp = (now or datetime.now()).strftime("%Y-%m-%d_%H%M")
     base = os.path.join(parent, f"{name}_staging_{stamp}")
@@ -81,6 +86,27 @@ def check_paths(source: str, backup: str, out: str) -> None:
         raise UsageError(f"The source or the backup is inside the staging folder: {out}")
     if os.path.lexists(out) and (not os.path.isdir(out) or os.listdir(out)):
         raise UsageError(f"The staging folder already exists and is not empty: {out}")
+
+
+def check_space(selection: Iterable[Item], out: str) -> None:
+    """Refuse to start if the staging folder's drive can't hold the selected files."""
+    needed = sum(i.size for i in selection if not i.is_dir)
+    probe = os.path.abspath(out)
+    while not os.path.isdir(probe):
+        parent = os.path.dirname(probe)
+        if parent == probe:
+            return
+        probe = parent
+    free = shutil.disk_usage(probe).free
+    if needed > free:
+        raise UsageError(
+            f"Not enough free space for the staging folder: {human_size(needed)} to copy, "
+            f"{human_size(free)} free on that drive. Tick less, or pick a staging folder on another drive."
+        )
+
+
+def _disk_full(exc: OSError) -> bool:
+    return exc.errno == errno.ENOSPC or getattr(exc, "winerror", None) in (39, 112)
 
 
 # ---------------------------------------------------------------- staging
@@ -111,7 +137,11 @@ def stage(
     files_root = os.path.join(out, FILES_DIR)
     os.makedirs(fs_path(files_root), exist_ok=True)
     links: dict[str, bool] = {}  # source paths already checked
+    full = False  # once the drive is full, stop copying: every later file would fail too
     for n, item in enumerate(selection, 1):
+        if full:
+            outcome.errors.append((item.rel, "not copied: the staging folder's drive is full"))
+            continue
         dst = fs_path(os.path.join(files_root, item.stage_rel))
         try:
             if item.is_dir:
@@ -122,6 +152,7 @@ def stage(
             outcome.staged.append(item)
         except OSError as exc:
             outcome.errors.append((item.rel, error_text(exc)))
+            full = _disk_full(exc)
             if not item.is_dir:
                 try:
                     os.remove(dst)

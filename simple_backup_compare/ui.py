@@ -31,7 +31,15 @@ from urllib.parse import parse_qs, urlsplit
 from .clones import Clone, Kind, detect_clones
 from .review import default_selection, describe, selectable
 from .scan import DEFAULT_EXCLUDES, IS_WINDOWS, ScanResult, Status, compare, error_text, key
-from .stage import FILES_DIR, UsageError, check_paths, default_out, stage, write_report
+from .stage import (
+    FILES_DIR,
+    UsageError,
+    check_paths,
+    check_space,
+    default_out,
+    stage,
+    write_report,
+)
 
 PAGE = (Path(__file__).with_name("ui.html")).read_text(encoding="utf-8")
 MAX_BODY = 64 * 1024 * 1024  # the list of ticked ids for a very large scan
@@ -151,7 +159,7 @@ class Session:
         source, backup = clean_path(body.get("source")), clean_path(body.get("backup"))
         if not source or not backup:
             raise UsageError("Pick both the source and the backup folder.")
-        out = clean_path(body.get("out")) or default_out(backup)
+        out = clean_path(body.get("out")) or default_out(source)
         check_paths(source, backup, out)
         extra = [p for p in body.get("excludes", []) if isinstance(p, str) and p.strip()]
         use_hash = bool(body.get("hash"))
@@ -255,8 +263,9 @@ class Session:
         ]
         if not selection:
             raise UsageError("Nothing is ticked.")
-        out = clean_path(body.get("out")) or default_out(backup)
+        out = clean_path(body.get("out")) or default_out(source)
         check_paths(source, backup, out)  # again, right before writing
+        check_space(selection, out)
 
         def work() -> None:
             outcome = stage(
