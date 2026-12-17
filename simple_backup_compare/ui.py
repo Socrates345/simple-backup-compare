@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
+from . import phone
 from .clones import Clone, Kind, detect_clones
 from .review import default_selection, describe, selectable
 from .scan import DEFAULT_EXCLUDES, IS_WINDOWS, ScanResult, Status, compare, error_text, key
@@ -66,6 +67,8 @@ def clean_path(value: Any) -> str | None:
     if not isinstance(value, str):
         return None
     value = value.strip().strip('"').strip()
+    if phone.is_phone(value):
+        return phone.clean(value)
     return os.path.abspath(os.path.expanduser(value)) if value else None
 
 
@@ -155,6 +158,10 @@ class Session:
         path = done.stdout.decode("utf-8", "replace")
         return {"path": os.path.normpath(path) if path else None}
 
+    def browse_phone(self, body: dict) -> dict:
+        title = {"source": "Source folder", "backup": "Backup folder"}.get(body.get("which"), "Folder")
+        return {"path": phone.pick(f"{title}: pick a folder on the phone")}
+
     def compare(self, body: dict) -> dict:
         source, backup = clean_path(body.get("source")), clean_path(body.get("backup"))
         if not source or not backup:
@@ -162,8 +169,9 @@ class Session:
         out = clean_path(body.get("out")) or default_out(source)
         check_paths(source, backup, out)
         extra = [p for p in body.get("excludes", []) if isinstance(p, str) and p.strip()]
-        use_hash = bool(body.get("hash"))
-        detect = bool(body.get("detect"))
+        local = not (phone.is_phone(source) or phone.is_phone(backup))
+        use_hash = local and bool(body.get("hash"))  # both would read whole files from the phone
+        detect = local and bool(body.get("detect"))
 
         def work() -> None:
             result = compare(
@@ -195,6 +203,8 @@ class Session:
             result, source, backup = self.result, self.source, self.backup
         if result is None:
             raise UsageError("Nothing compared yet.")
+        if result.size_only:
+            raise UsageError("Renamed files can't be detected with a phone.")
 
         def work() -> None:
             clones = self._detect(result, source, backup)
@@ -224,6 +234,7 @@ class Session:
             "backup": backup,
             "out": out,
             "hash": use_hash,
+            "size_only": result.size_only,
             "sep": os.sep,
             "unchanged": result.unchanged,
             "excluded": result.excluded,
@@ -285,6 +296,7 @@ class Session:
                     "files": os.path.join(out, FILES_DIR),
                     "report": report,
                     "backup": backup,
+                    "phone_backup": phone.is_phone(backup),
                     "text": describe(outcome.staged),
                     "replaces": sum(1 for i in outcome.staged if i.status is not Status.NEW),
                     "renames": sum(1 for c in clones or [] if c.kind is Kind.RENAMED),
@@ -321,6 +333,7 @@ def make_server(session: Session, token: str, port: int = 0) -> ThreadingHTTPSer
         "/api/init": session.init,
         "/api/job": session.job_state,
         "/api/browse": session.browse,
+        "/api/browse-phone": session.browse_phone,
         "/api/compare": session.compare,
         "/api/items": session.items,
         "/api/detect": session.detect,

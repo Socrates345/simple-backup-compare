@@ -11,6 +11,7 @@ The terminal prints the page's address and opens it in your default browser. Kee
 ## The start screen
 
 - **Source and backup:** type, paste (quotes from Explorer's "Copy as path" are removed), or **Browse…** for the Windows folder dialog.
+- **Phone…** (Windows only) for a folder on an Android phone: see [Phones](#phones).
 - **Look for renamed and moved files** (on by default): see [The Only in backup tab](#the-only-in-backup-tab).
 - **Also compare the content** (off by default): see SHA-256 below.
 - **Skip these:** patterns, one per line. See [What is skipped](#what-is-skipped).
@@ -80,6 +81,23 @@ Source_staging_2026-12-07_0913\
 - **Files that change during staging:** a file whose size or date changed since the scan is staged as it is now, and listed under "changed during staging".
 
 To merge, open `files\`, select everything (Ctrl+A), copy it, paste it into the backup, and choose **Replace the files in the destination** when Windows asks. Then do the renames listed in the report, and delete the staging folder.
+
+## Phones
+
+Explorer shows an Android phone under "This PC", but it isn't a real folder (it uses MTP), so the normal folder dialog and Python can't open it. **Phone…** reads it through Windows' own Shell interface, with the PowerShell 5.1 that ships with Windows (`simple_backup_compare/phone.ps1`).
+
+Plug the phone in, unlock it, choose **File transfer** on it, and keep it unlocked. One of the two folders can be on a phone, not both. The path looks like `This PC\<phone>\<storage>\DCIM`. You can also type it, always starting with `This PC`, even if your Windows uses another language.
+
+- **Compared by size only:** same path and same size means unchanged, whatever the dates. An edit that keeps exactly the same size is missed.
+- **Different size:** the usual statuses. If the phone gives no date, the file is a `CONFLICT`, so it isn't ticked.
+- **Off with a phone:** SHA-256 and renamed-file detection, because they would read whole files from the phone. A renamed file shows as `NEW` plus `ONLY IN BACKUP`.
+- **Speed:** listing took 38 s per 1,000 items in our test. Skip patterns help: an excluded folder isn't entered.
+- **Staging folder:** for a phone source, the default is `<user folder>\<name>_staging_<date>`.
+- **Copying:** each file lands in `.incoming` inside the staging folder, its size is checked, then it is moved to its place in `files\` with the phone's date. `.incoming` is deleted at the end.
+- **Lost connection:** if the phone is unplugged or locked during the scan, the comparison stops with an error instead of showing files as missing. During staging, the files not copied are listed under copy errors.
+- **Skipped and listed:** names Windows can't store (`:`, `?`, `CON`…) and items with the same name in the same folder. Files without a size are listed as scan errors.
+- **Not seen:** files that Windows itself doesn't show on the phone.
+- **Phone as the backup:** the tool never writes to the phone, you paste `files\` there yourself. Compare again afterwards to check that everything arrived.
 
 ## Privacy and safety
 

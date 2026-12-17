@@ -123,14 +123,15 @@ input[type=checkbox] { width: 15px; height: 15px; margin: 0; accent-color: var(-
     <div class="muted">Nothing is written to either folder. What you tick is copied into a separate staging folder, which you paste into the backup yourself.</div>
     <div class="field">
       <label for="source">Source: your working folder</label>
-      <div class="pick"><input type="text" id="source" spellcheck="false" autocomplete="off"><button type="button" id="browse-source">Browse…</button></div>
+      <div class="pick"><input type="text" id="source" spellcheck="false" autocomplete="off"><button type="button" id="browse-source">Browse…</button><button type="button" id="phone-source" hidden>Phone…</button></div>
     </div>
     <div class="field">
       <label for="backup">Backup: the existing backup folder</label>
-      <div class="pick"><input type="text" id="backup" spellcheck="false" autocomplete="off"><button type="button" id="browse-backup">Browse…</button></div>
+      <div class="pick"><input type="text" id="backup" spellcheck="false" autocomplete="off"><button type="button" id="browse-backup">Browse…</button><button type="button" id="phone-backup" hidden>Phone…</button></div>
     </div>
     <label class="check"><input type="checkbox" id="detect" checked><span>Look for renamed and moved files among the files that are only in the backup <span class="muted">(only files of identical size are read)</span></span></label>
     <label class="check"><input type="checkbox" id="hash"><span>Also compare the content of files with the same size (SHA-256) <span class="muted">(exact, but reads every file: slow on big folders)</span></span></label>
+    <div class="hint" id="phone-note" hidden>With a phone, files are compared by size only: the two options above would have to read whole files from it. Listing is slow, often more than 30 seconds per 1,000 files. Keep the phone unlocked and plugged in.</div>
     <div class="field">
       <label for="excludes">Skip these (one per line, e.g. <span class="mono">node_modules</span>, <span class="mono">*.tmp</span>, <span class="mono">Projects/build</span>)</label>
       <textarea id="excludes" rows="3" spellcheck="false"></textarea>
@@ -138,7 +139,7 @@ input[type=checkbox] { width: 15px; height: 15px; margin: 0; accent-color: var(-
     </div>
     <div class="field">
       <label for="out-start">Staging folder (optional)</label>
-      <input type="text" id="out-start" spellcheck="false" autocomplete="off" placeholder="Default: next to the source, named <source>_staging_<date>">
+      <input type="text" id="out-start" spellcheck="false" autocomplete="off" placeholder="Default: next to the source (your user folder for a phone), named <source>_staging_<date>">
     </div>
     <div class="actions"><button type="button" class="primary" id="compare">Compare</button></div>
   </div>
@@ -629,15 +630,26 @@ function init() {
   async function loadInit() {
     const data = await api("/api/init");
     state.windows = data.windows;
+    $("phone-source").hidden = $("phone-backup").hidden = !data.windows;
+    updatePhone(); // the browser may have kept the paths from before a reload
     $("default-excludes").textContent = "Always skipped: " + data.default_excludes.join(", ");
   }
 
-  async function browse(which) {
+  const isPhone = (path) => /^["\s]*this pc\s*\\+[^\\]/i.test(path);
+
+  function updatePhone() {
+    const phone = isPhone($("source").value) || isPhone($("backup").value);
+    $("detect").disabled = $("hash").disabled = phone;
+    $("phone-note").hidden = !phone;
+  }
+
+  async function browse(which, route = "/api/browse") {
     showError(null);
     const input = $(which);
     try {
-      const res = await api("/api/browse", { which, current: input.value });
+      const res = await api(route, { which, current: input.value });
       if (res.path) input.value = res.path;
+      updatePhone();
     } catch (err) {
       showError(err);
       input.focus();
@@ -707,7 +719,7 @@ function init() {
     info.replaceChildren();
     info.append(el("span", "muted", `Unchanged: ${plural(d.unchanged, "file")}` +
       (d.excluded ? ` · Skipped by pattern: ${num(d.excluded)}` : "") +
-      (d.hash ? " · Content compared (SHA-256)" : " · Compared by size and date")));
+      (d.size_only ? " · Compared by size only (phone)" : d.hash ? " · Content compared (SHA-256)" : " · Compared by size and date")));
     if (state.untickedByClones) {
       info.append(el("span", "muted", `${plural(state.untickedByClones, "new file")} not ticked: already in the backup under an older name (see the Only in backup tab).`));
     }
@@ -724,7 +736,9 @@ function init() {
     const only = $("info-only");
     only.replaceChildren();
     only.append(el("span", "muted", "These are in the backup but not in the source. Nothing here is ever deleted or changed."));
-    if (!state.clonesChecked) {
+    if (d.size_only) {
+      only.append(el("span", "muted", "Renamed files aren't detected with a phone: a renamed file is listed here under its old name, and as NEW under its new one."));
+    } else if (!state.clonesChecked) {
       const btn = el("button", "primary", "Detect renamed and moved files");
       btn.type = "button";
       btn.addEventListener("click", runDetect);
@@ -795,6 +809,7 @@ function init() {
     $("done-replace").textContent = s.replaces
       ? `Windows asks about ${plural(s.replaces, "file")} that already exist: choose "Replace the files in the destination".`
       : "No file in the backup gets replaced: everything staged is new.";
+    if (s.phone_backup) $("done-replace").textContent += " The backup is on a phone: compare again after pasting, to check that everything arrived.";
     $("done-renames").textContent = s.renames
       ? `Rename or move ${plural(s.renames, "file")} in the backup by hand: the report lists each old and new path.`
       : "";
@@ -822,6 +837,10 @@ function init() {
 
   $("browse-source").addEventListener("click", () => browse("source"));
   $("browse-backup").addEventListener("click", () => browse("backup"));
+  for (const which of ["source", "backup"]) {
+    $(`phone-${which}`).addEventListener("click", () => browse(which, "/api/browse-phone"));
+    $(which).addEventListener("input", updatePhone);
+  }
   $("compare").addEventListener("click", runCompare);
   for (const id of ["source", "backup", "out-start"]) {
     $(id).addEventListener("keydown", (e) => { if (e.key === "Enter") runCompare(); });

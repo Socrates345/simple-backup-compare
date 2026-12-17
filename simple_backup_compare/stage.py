@@ -8,11 +8,14 @@ from __future__ import annotations
 import errno
 import os
 import shutil
+import time
 from collections.abc import Callable, Iterable
+from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 
 from .clones import Clone, Kind
+from .phone import Phone, PhoneError, folder_name, is_phone
 from .scan import (
     MTIME_TOLERANCE,
     Item,
@@ -29,6 +32,7 @@ from .review import collapse, describe, human_size, plural, selectable
 
 FILES_DIR = "files"
 REPORT_NAME = "REPORT.txt"
+_INCOMING = ".incoming"  # where a file from a phone lands first; removed at the end
 
 
 class UsageError(Exception):
@@ -55,8 +59,12 @@ def default_out(source: str, now: datetime | None = None) -> str:
 
     Next to the source, not the backup: the backup is often an external or network drive,
     and copying the staged files there first would double the slow writes.
+    Nothing can be next to a folder on a phone: the user folder is used instead.
     """
-    parent, name = os.path.split(os.path.abspath(source))
+    if is_phone(source):
+        parent, name = os.path.expanduser("~"), folder_name(source)
+    else:
+        parent, name = os.path.split(os.path.abspath(source))
     if not name:
         raise UsageError(
             f"The source is a drive or share root ({source}), so there is no folder next to it "
@@ -72,17 +80,27 @@ def default_out(source: str, now: datetime | None = None) -> str:
 
 def check_paths(source: str, backup: str, out: str) -> None:
     """Refuse any combination where staging could touch the source or the backup."""
+    if is_phone(out):
+        raise UsageError("The staging folder can't be on a phone.")
+    if is_phone(source) and is_phone(backup):
+        raise UsageError("Only one of the two folders can be on a phone.")
+    local = []  # a phone can't overlap with a folder on the PC, and is checked by the scan
     for label, path in (("Source", source), ("Backup", backup)):
+        if is_phone(path):
+            continue
         if not os.path.isdir(path):
             raise UsageError(f"{label} folder not found: {path}")
-    rs, rb, ro = _real(source), _real(backup), _real(out)
-    if rs == rb:
-        raise UsageError("Source and backup are the same folder.")
-    if _inside(rs, rb) or _inside(rb, rs):
-        raise UsageError("One of the two folders is inside the other. Pick two separate folders.")
-    if _inside(ro, rs) or _inside(ro, rb):
+        local.append(_real(path))
+    ro = _real(out)
+    if len(local) == 2:
+        rs, rb = local
+        if rs == rb:
+            raise UsageError("Source and backup are the same folder.")
+        if _inside(rs, rb) or _inside(rb, rs):
+            raise UsageError("One of the two folders is inside the other. Pick two separate folders.")
+    if any(_inside(ro, path) for path in local):
         raise UsageError(f"The staging folder can't be inside the source or the backup: {out}")
-    if _inside(rs, ro) or _inside(rb, ro):
+    if any(_inside(path, ro) for path in local):
         raise UsageError(f"The source or the backup is inside the staging folder: {out}")
     if os.path.lexists(out) and (not os.path.isdir(out) or os.listdir(out)):
         raise UsageError(f"The staging folder already exists and is not empty: {out}")
@@ -137,30 +155,77 @@ def stage(
     files_root = os.path.join(out, FILES_DIR)
     os.makedirs(fs_path(files_root), exist_ok=True)
     links: dict[str, bool] = {}  # source paths already checked
-    full = False  # once the drive is full, stop copying: every later file would fail too
-    for n, item in enumerate(selection, 1):
-        if full:
-            outcome.errors.append((item.rel, "not copied: the staging folder's drive is full"))
-            continue
-        dst = fs_path(os.path.join(files_root, item.stage_rel))
-        try:
-            if item.is_dir:
-                os.makedirs(dst, exist_ok=True)
-            else:
-                _refuse_links(source, item.rel, links)
-                _copy(item, fs_path(os.path.join(source, item.rel)), dst, use_hash, outcome)
-            outcome.staged.append(item)
-        except OSError as exc:
-            outcome.errors.append((item.rel, error_text(exc)))
-            full = _disk_full(exc)
-            if not item.is_dir:
-                try:
-                    os.remove(dst)
-                except OSError:
-                    pass
-        if progress:
-            progress(n, len(selection))
+    stopped = ""  # drive full or phone gone: stop copying, every later file would fail too
+    incoming = os.path.join(out, _INCOMING)
+    with Phone(source) if is_phone(source) else nullcontext() as phone:
+        for n, item in enumerate(selection, 1):
+            if stopped:
+                outcome.errors.append((item.rel, f"not copied: {stopped}"))
+                continue
+            dst = fs_path(os.path.join(files_root, item.stage_rel))
+            try:
+                if item.is_dir:
+                    os.makedirs(dst, exist_ok=True)
+                elif phone:
+                    _copy_from_phone(phone, item, incoming, dst, outcome)
+                else:
+                    _refuse_links(source, item.rel, links)
+                    _copy(item, fs_path(os.path.join(source, item.rel)), dst, use_hash, outcome)
+                outcome.staged.append(item)
+            except OSError as exc:
+                outcome.errors.append((item.rel, error_text(exc)))
+                if _disk_full(exc):
+                    stopped = "the staging folder's drive is full"
+                elif phone and not _reachable(phone):
+                    stopped = "the connection to the phone was lost"
+                if not item.is_dir:
+                    try:
+                        os.remove(dst)
+                    except OSError:
+                        pass
+            if progress:
+                progress(n, len(selection))
+    shutil.rmtree(fs_path(incoming), ignore_errors=True)
     return outcome
+
+
+def _reachable(phone: Phone) -> bool:
+    try:
+        return phone.has_items()
+    except PhoneError:
+        return False
+
+
+def _copy_from_phone(phone: Phone, item: Item, incoming: str, dst: str, outcome: StageOutcome) -> None:
+    """The Shell picks the copy's name, so it goes through an empty folder and is moved from there."""
+    shutil.rmtree(fs_path(incoming), ignore_errors=True)
+    os.makedirs(fs_path(incoming))
+    try:
+        copied, size, mtime = phone.copy(item.rel, incoming, item.size)
+    except PhoneError:
+        phone.close()  # stops a copy that is still running
+        shutil.rmtree(fs_path(incoming), ignore_errors=True)
+        if shutil.disk_usage(os.path.dirname(incoming)).free < item.size:  # the Shell doesn't say why
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC)) from None
+        raise
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    _move(fs_path(copied), dst)
+    if mtime is not None:
+        os.utime(dst, (mtime, mtime))
+    if size != item.size or (
+        mtime is not None and item.src_mtime is not None and abs(mtime - item.src_mtime) > MTIME_TOLERANCE
+    ):
+        outcome.warnings.append((item.rel, "changed since the scan; the current version was staged"))
+
+
+def _move(src: str, dst: str) -> None:
+    """os.replace, with some patience: Windows or an antivirus may still hold a fresh file."""
+    for _ in range(50):
+        try:
+            return os.replace(src, dst)
+        except PermissionError:
+            time.sleep(0.2)
+    os.replace(src, dst)
 
 
 def _refuse_links(source: str, rel: str, checked: dict[str, bool]) -> None:
@@ -265,7 +330,10 @@ def write_report(
         if i.status is not Status.CONFLICT and key(i.rel) not in picked
     ]
     conflicts = [i for i in result.of(Status.CONFLICT) if key(i.rel) not in picked]
-    check = "size + date (2 s tolerance)" + (" + SHA-256 content" if use_hash else "")
+    if result.size_only:
+        check = "size only (phone)"
+    else:
+        check = "size + date (2 s tolerance)" + (" + SHA-256 content" if use_hash else "")
     files_dir = os.path.join(out, FILES_DIR)
 
     lines = [
@@ -285,6 +353,8 @@ def write_report(
         "     destination\". Those are the MODIFIED and CONFLICT files listed below.",
         "  5. Delete this staging folder when you are done. Nothing was changed in the backup.",
     ]
+    if is_phone(backup):
+        lines += ["  The backup is on a phone: compare again after pasting, to check that everything arrived."]
     lines += _section("STAGED", _item_lines(i for i in result.items if key(i.rel) in chosen))
     if outcome.errors:
         lines += _section("COPY ERRORS, NOT STAGED", [f"{rel}  ({msg})" for rel, msg in outcome.errors])

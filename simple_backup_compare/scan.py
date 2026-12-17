@@ -8,10 +8,13 @@ from __future__ import annotations
 import hashlib
 import os
 import stat
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from enum import Enum
 from fnmatch import fnmatchcase
+
+from .phone import Phone, PhoneError, PhoneGone, is_phone, usable_name
 
 IS_WINDOWS = os.name == "nt"
 
@@ -55,7 +58,7 @@ class Entry:
     rel: str
     is_dir: bool
     size: int
-    mtime: float
+    mtime: float | None  # None: the phone gives no date
 
 
 @dataclass(frozen=True)
@@ -90,6 +93,7 @@ class ScanResult:
     skipped: list[tuple[str, str]] = field(default_factory=list)  # (path, why)
     errors: list[tuple[str, str]] = field(default_factory=list)  # (path, message)
     source_files: list[Entry] = field(default_factory=list)  # every compared source file
+    size_only: bool = False  # one side is a phone: same size means unchanged
 
     def of(self, *statuses: Status) -> list[Item]:
         return [i for i in self.items if i.status in statuses]
@@ -240,6 +244,77 @@ def _walk(
     return tree
 
 
+def _walk_phone(
+    root: str,
+    side: str,
+    exclude: _Excluder,
+    result: ScanResult,
+    progress: Callable[[str, int], None] | None,
+) -> _Tree:
+    """_walk for a folder on a phone.
+
+    A phone that gets unplugged or locked can look like empty folders. So the phone is asked
+    again about every empty folder, and once more at the end: in doubt, the scan fails.
+    """
+    tree = _Tree()
+    lost = PhoneError("The connection to the phone was lost during the scan. Reconnect it and compare again.")
+    stack = [""]
+    seen = 0
+    with Phone(root) as phone:
+        while stack:
+            rel_dir = stack.pop()
+            listing = []
+            try:
+                for batch in phone.list(rel_dir):
+                    listing.extend(batch)
+                    if progress:
+                        progress(side, seen + len(listing))
+                if not listing and phone.has_items(rel_dir):
+                    raise lost
+            except PhoneError as exc:
+                if not rel_dir or exc is lost or isinstance(exc, PhoneGone):
+                    raise
+                _still_there(phone, lost)
+                result.errors.append((f"{root}\\{rel_dir}", f"can't list folder: {error_text(exc)}"))
+                tree.blind.add(key(rel_dir))
+                continue
+            if not rel_dir and not listing:
+                raise PhoneError("The phone folder is empty. Unlock the phone and choose File transfer on it.")
+            seen += len(listing)
+            names = Counter(key(e.name) for e in listing)
+            for e in listing:
+                rel = os.path.join(rel_dir, e.name) if rel_dir else e.name
+                shown = f"{root}\\{rel}"
+                if not usable_name(e.name):
+                    result.skipped.append((shown, "name not possible on Windows"))
+                    if os.path.basename(e.name) == e.name:
+                        tree.blind.add(key(rel))
+                elif exclude(e.name, rel):
+                    result.excluded += 1
+                elif names[key(e.name)] > 1:
+                    result.skipped.append((shown, "several items with this name in the same folder"))
+                    tree.blind.add(key(rel))
+                elif e.is_dir:
+                    tree.entries[key(rel)] = Entry(rel, True, 0, e.mtime)
+                    stack.append(rel)
+                elif e.size is None:
+                    result.errors.append((shown, "can't read: the phone gives no size"))
+                    tree.blind.add(key(rel))
+                else:
+                    tree.entries[key(rel)] = Entry(rel, False, e.size, e.mtime)
+        _still_there(phone, lost)
+    return tree
+
+
+def _still_there(phone: Phone, lost: PhoneError) -> None:
+    try:
+        ok = phone.has_items()
+    except PhoneError:
+        ok = False
+    if not ok:
+        raise lost
+
+
 def _same_content(src: str, dst: str, result: ScanResult) -> bool | None:
     try:
         return file_hash(src) == file_hash(dst)
@@ -251,8 +326,9 @@ def _same_content(src: str, dst: str, result: ScanResult) -> bool | None:
 def _classify(
     s: Entry, d: Entry, source: str, backup: str, use_hash: bool, small: SmallRule, result: ScanResult
 ) -> Item | None:
-    newer_src = s.mtime - d.mtime > MTIME_TOLERANCE
-    newer_dst = d.mtime - s.mtime > MTIME_TOLERANCE
+    dated = s.mtime is not None and d.mtime is not None
+    newer_src = dated and s.mtime - d.mtime > MTIME_TOLERANCE
+    newer_dst = dated and d.mtime - s.mtime > MTIME_TOLERANCE
 
     def item(status: Status, reason: str) -> Item:
         return Item(
@@ -261,11 +337,16 @@ def _classify(
         )
 
     if s.size != d.size:
+        if not dated:
+            return item(Status.CONFLICT, "size differs, and the phone gives no date")
         if newer_dst:
             return item(Status.CONFLICT, "backup copy is newer, size differs")
         diff = abs(s.size - d.size)
         reason = f"size differs by {diff:,} byte{'' if diff == 1 else 's'}"
         return item(Status.SMALL if small.applies(s.size, d.size) else Status.MODIFIED, reason)
+
+    if result.size_only:
+        return None
 
     same = None
     if use_hash:
@@ -295,11 +376,13 @@ def compare(
     small: SmallRule = SmallRule(),
     progress: Callable[[str, int], None] | None = None,
 ) -> ScanResult:
-    """Compare two folders. Raises OSError if either root can't be listed."""
-    result = ScanResult()
+    """Compare two folders. Raises OSError if either root can't be listed.
+
+    With a phone on one side, files are compared by size only and use_hash is ignored."""
+    result = ScanResult(size_only=is_phone(source) or is_phone(backup))
     exclude = _Excluder(excludes)
-    src = _walk(source, "source", exclude, result, progress)
-    dst = _walk(backup, "backup", exclude, result, progress)
+    src = (_walk_phone if is_phone(source) else _walk)(source, "source", exclude, result, progress)
+    dst = (_walk_phone if is_phone(backup) else _walk)(backup, "backup", exclude, result, progress)
 
     blind = src.blind | dst.blind
     clash = {

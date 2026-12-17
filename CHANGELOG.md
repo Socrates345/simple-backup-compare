@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Android phones:** a **Phone…** button picks a folder on a phone (MTP) as the source or the backup. It is listed without copying anything, and only the ticked files are copied from it. Compared by size only; no SHA-256 and no renamed-file detection. The default staging folder for a phone source is in the user folder.
 - **Default staging folder** is now created next to the source (`<source>_staging_<date>`) instead of next to the backup. The backup is often an external or network drive, so staging there meant writing every file to it twice.
 - **Free space check** before staging: refused if the ticked files don't fit on the staging folder's drive. If the drive fills up anyway, copying stops and the rest is listed under copy errors.
 
